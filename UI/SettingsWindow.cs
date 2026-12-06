@@ -14,6 +14,12 @@ public sealed class SettingsWindow : Window
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
     private ThemePalette _theme;
 
+    private readonly TextBlock _titleBlock;
+    private readonly List<TextBlock> _sectionHeaders = [];
+    private readonly List<TextBlock> _rowLabels = [];
+    private readonly List<Button> _secondaryButtons = [];
+    private readonly Button _saveButton;
+
     private readonly ComboBox _modeCombo;
     private readonly ComboBox _targetCombo;
     private readonly ComboBox _countCombo;
@@ -72,6 +78,14 @@ public sealed class SettingsWindow : Window
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
+        _titleBlock = new TextBlock
+        {
+            Text = "Workspaces Settings",
+            FontSize = 18,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+
         _modeCombo = CreateCombo(["Independent", "Global"], cfg.Mode.ToString());
         _targetCombo = CreateCombo(["Cursor", "FocusedWindow"], cfg.TargetMode.ToString());
         _countCombo = CreateCombo(["2", "3", "4", "5", "6", "7", "8", "9"], cfg.WorkspaceCount.ToString());
@@ -120,17 +134,32 @@ public sealed class SettingsWindow : Window
             Margin = new Thickness(0, 8, 0, 0)
         };
 
-        RebuildThemedContent();
+        _saveButton = CreateButton("Save & Apply", isPrimary: true);
+        _saveButton.Click += (_, _) => SaveAndApply();
+
+        Content = BuildLayout();
+        ApplyThemeInPlace();
     }
 
-    private void RebuildThemedContent()
+    private void ApplyThemeInPlace()
     {
-        Background = ThemePalette.Brush(_theme.WindowBg);
-        Foreground = ThemePalette.Brush(_theme.TextPrimary);
-
         var primaryBrush = ThemePalette.Brush(_theme.TextPrimary);
+        var accentBrush = ThemePalette.Brush(_theme.Accent);
+        var accentTextBrush = ThemePalette.Brush(_theme.AccentText);
+        var surfaceBorder = ThemePalette.Brush(_theme.SurfaceBorder);
         var ctrlBg = ThemePalette.Brush(_theme.ControlBg);
         var ctrlBorder = ThemePalette.Brush(_theme.ControlBorder);
+        var secBtnBg = ThemePalette.Brush(_theme.SecondaryButtonBg);
+
+        Background = ThemePalette.Brush(_theme.WindowBg);
+        Foreground = primaryBrush;
+        _titleBlock.Foreground = primaryBrush;
+
+        foreach (var h in _sectionHeaders)
+            h.Foreground = accentBrush;
+
+        foreach (var lbl in _rowLabels)
+            lbl.Foreground = primaryBrush;
 
         foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _showOsdCheck, _showBarCheck }.Concat(_monitorChecks.Values))
             chk.Foreground = primaryBrush;
@@ -143,21 +172,23 @@ public sealed class SettingsWindow : Window
             box.BorderBrush = ctrlBorder;
         }
 
-        Content = BuildLayout();
+        foreach (var btn in _secondaryButtons)
+        {
+            btn.Foreground = primaryBrush;
+            btn.Background = secBtnBg;
+            btn.BorderBrush = surfaceBorder;
+        }
+
+        _saveButton.Foreground = accentTextBrush;
+        _saveButton.Background = accentBrush;
+        _saveButton.BorderBrush = surfaceBorder;
     }
 
     private UIElement BuildLayout()
     {
         var form = new StackPanel { Margin = new Thickness(20, 16, 20, 12) };
 
-        form.Children.Add(new TextBlock
-        {
-            Text = "Workspaces Settings",
-            FontSize = 18,
-            FontWeight = FontWeights.Bold,
-            Foreground = ThemePalette.Brush(_theme.TextPrimary),
-            Margin = new Thickness(0, 0, 0, 12)
-        });
+        form.Children.Add(_titleBlock);
 
         form.Children.Add(CreateSectionHeader("General"));
         form.Children.Add(CreateRow("Workspace Mode", _modeCombo));
@@ -217,6 +248,7 @@ public sealed class SettingsWindow : Window
                 UseShellExecute = true
             });
         };
+        _secondaryButtons.Add(openConfigBtn);
         DockPanel.SetDock(openConfigBtn, Dock.Left);
         buttonsRow.Children.Add(openConfigBtn);
 
@@ -229,12 +261,10 @@ public sealed class SettingsWindow : Window
         var resetBtn = CreateButton("Reset Defaults", isPrimary: false);
         resetBtn.Margin = new Thickness(0, 0, 8, 0);
         resetBtn.Click += (_, _) => ResetDefaults();
-
-        var saveBtn = CreateButton("Save & Apply", isPrimary: true);
-        saveBtn.Click += (_, _) => SaveAndApply();
+        _secondaryButtons.Add(resetBtn);
 
         rightButtons.Children.Add(resetBtn);
-        rightButtons.Children.Add(saveBtn);
+        rightButtons.Children.Add(_saveButton);
         buttonsRow.Children.Add(rightButtons);
 
         var wrapper = new DockPanel();
@@ -296,7 +326,7 @@ public sealed class SettingsWindow : Window
         var warnings = _onSaveAndApply(updated);
 
         _theme = ThemeManager.GetPalette(selectedTheme);
-        RebuildThemedContent();
+        ApplyThemeInPlace();
 
         if (warnings.Count == 0)
         {
@@ -356,14 +386,18 @@ public sealed class SettingsWindow : Window
         Margin = new Thickness(0, 4, 0, 6)
     };
 
-    private TextBlock CreateSectionHeader(string text) => new()
+    private TextBlock CreateSectionHeader(string text)
     {
-        Text = text.ToUpperInvariant(),
-        FontSize = 11,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = ThemePalette.Brush(_theme.Accent),
-        Margin = new Thickness(0, 10, 0, 8)
-    };
+        var tb = new TextBlock
+        {
+            Text = text.ToUpperInvariant(),
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 10, 0, 8)
+        };
+        _sectionHeaders.Add(tb);
+        return tb;
+    }
 
     private Grid CreateRow(string label, UIElement control)
     {
@@ -375,9 +409,9 @@ public sealed class SettingsWindow : Window
         {
             Text = label,
             VerticalAlignment = VerticalAlignment.Center,
-            Foreground = ThemePalette.Brush(_theme.TextPrimary),
             FontSize = 12.5
         };
+        _rowLabels.Add(lbl);
         Grid.SetColumn(lbl, 0);
         Grid.SetColumn(control, 1);
 
@@ -445,14 +479,11 @@ public sealed class SettingsWindow : Window
         return box;
     }
 
-    private Button CreateButton(string text, bool isPrimary) => new()
+    private static Button CreateButton(string text, bool isPrimary) => new()
     {
         Content = text,
         Padding = new Thickness(12, 6, 12, 6),
         Cursor = Cursors.Hand,
-        Foreground = ThemePalette.Brush(isPrimary ? _theme.AccentText : _theme.TextPrimary),
-        Background = ThemePalette.Brush(isPrimary ? _theme.Accent : _theme.SecondaryButtonBg),
-        BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
         BorderThickness = new Thickness(1)
     };
 }

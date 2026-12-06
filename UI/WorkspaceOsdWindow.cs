@@ -87,7 +87,8 @@ public sealed class WorkspaceOsdWindow : Window
 
         _outerBorder.Background = ThemePalette.Brush(theme.SurfaceBg);
         _outerBorder.BorderBrush = ThemePalette.Brush(theme.SurfaceBorder);
-        _outerBorder.Padding = isVertical ? new Thickness(10, 12, 10, 12) : new Thickness(14, 10, 14, 10);
+        _outerBorder.CornerRadius = isVertical ? new CornerRadius(10) : new CornerRadius(14);
+        _outerBorder.Padding = isVertical ? new Thickness(5, 8, 5, 8) : new Thickness(14, 10, 14, 10);
 
         _pillsPanel.Orientation = isVertical ? Orientation.Vertical : Orientation.Horizontal;
         _pillsPanel.Children.Clear();
@@ -97,16 +98,16 @@ public sealed class WorkspaceOsdWindow : Window
             bool isActive = i == activeWorkspace;
             var pill = new Border
             {
-                Width = isVertical ? 30 : (isActive ? 36 : 28),
-                Height = isVertical ? (isActive ? 34 : 26) : 28,
-                Margin = isVertical ? new Thickness(0, 3, 0, 3) : new Thickness(4, 0, 4, 0),
-                CornerRadius = new CornerRadius(8),
+                Width = isVertical ? 22 : (isActive ? 36 : 28),
+                Height = isVertical ? (isActive ? 26 : 20) : 28,
+                Margin = isVertical ? new Thickness(0, 2.5, 0, 2.5) : new Thickness(4, 0, 4, 0),
+                CornerRadius = isVertical ? new CornerRadius(6) : new CornerRadius(8),
                 Background = ThemePalette.Brush(isActive ? theme.Accent : theme.PillInactive),
                 Child = new TextBlock
                 {
                     Text = i.ToString(),
                     Foreground = ThemePalette.Brush(isActive ? theme.AccentText : theme.TextPrimary),
-                    FontSize = 13,
+                    FontSize = isVertical ? 11 : 13,
                     FontWeight = isActive ? FontWeights.Bold : FontWeights.Normal,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
@@ -116,6 +117,8 @@ public sealed class WorkspaceOsdWindow : Window
         }
 
         _modeLabel.Foreground = ThemePalette.Brush(theme.TextSecondary);
+        _modeLabel.FontSize = isVertical ? 8.5 : 10.5;
+        _modeLabel.Margin = isVertical ? new Thickness(0, 4, 0, 0) : new Thickness(0, 6, 0, 0);
         _modeLabel.Text = isVertical
             ? (mode == WorkspaceMode.Global ? "GLB" : "IND")
             : (mode == WorkspaceMode.Global ? "GLOBAL WORKSPACE" : "INDEPENDENT");
@@ -139,11 +142,11 @@ public sealed class WorkspaceOsdWindow : Window
                 Top = monTop + 48;
                 break;
             case OsdPosition.Left:
-                Left = monLeft + 28;
+                Left = monLeft + 16;
                 Top = monTop + (monHeight - ActualHeight) / 2.0;
                 break;
             case OsdPosition.Right:
-                Left = monRight - ActualWidth - 28;
+                Left = monRight - ActualWidth - 16;
                 Top = monTop + (monHeight - ActualHeight) / 2.0;
                 break;
             case OsdPosition.Center:
