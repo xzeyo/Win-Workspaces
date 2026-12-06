@@ -20,12 +20,32 @@ public sealed class MonitorManager
             var info = new NativeMethods.MONITORINFOEX { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFOEX>() };
             if (NativeMethods.GetMonitorInfo(hMon, ref info))
             {
-                list.Add(new MonitorState(hMon, info.szDevice, (info.dwFlags & 1) != 0));
+                double dpiScale = 1.0;
+                if (NativeMethods.GetDpiForMonitor(hMon, 0, out uint dpiX, out _) == 0 && dpiX > 0)
+                    dpiScale = dpiX / 96.0;
+
+                list.Add(new MonitorState(
+                    hMon,
+                    info.szDevice,
+                    (info.dwFlags & 1) != 0,
+                    info.rcMonitor,
+                    info.rcWork,
+                    dpiScale));
             }
             return true;
         }, IntPtr.Zero);
 
         Monitors = list;
+    }
+
+    public MonitorState? GetMonitorByHandle(IntPtr handle)
+    {
+        var found = Monitors.FirstOrDefault(m => m.Handle == handle);
+        if (found is not null)
+            return found;
+
+        Refresh();
+        return Monitors.FirstOrDefault(m => m.Handle == handle) ?? Monitors.FirstOrDefault();
     }
 
     public IntPtr GetActiveMonitor(MonitorTargetMode targetMode)

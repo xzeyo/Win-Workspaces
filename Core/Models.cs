@@ -1,3 +1,5 @@
+using System.Windows.Media;
+
 namespace Workspaces.Core;
 
 public enum WorkspaceMode
@@ -12,4 +14,23 @@ public enum MonitorTargetMode
     FocusedWindow
 }
 
-public record MonitorState(IntPtr Handle, string DeviceName, bool IsPrimary);
+public sealed record MonitorState(
+    IntPtr Handle,
+    string DeviceName,
+    bool IsPrimary,
+    NativeMethods.RECT Bounds,
+    NativeMethods.RECT WorkArea,
+    double DpiScale);
+
+public sealed record WindowSnapshot(
+    IntPtr Handle,
+    string Title,
+    NativeMethods.RECT Bounds,
+    ImageSource? Icon);
+
+public sealed record WorkspaceOverviewData(
+    MonitorState Monitor,
+    int ActiveWorkspace,
+    int WorkspaceCount,
+    WorkspaceMode Mode,
+    Dictionary<int, List<WindowSnapshot>> WindowsByWorkspace);

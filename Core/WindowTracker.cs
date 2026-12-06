@@ -1,4 +1,10 @@
+using System.Diagnostics;
+using System.Drawing;
 using System.Text;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Workspaces.Core;
 
@@ -13,6 +19,8 @@ public sealed class WindowTracker
         "NotifyIconOverflowWindow",
         "Windows.UI.Core.CoreWindow"
     ];
+
+    private readonly uint _currentPid = (uint)Environment.ProcessId;
 
     public List<(IntPtr Hwnd, IntPtr Monitor)> GetVisibleManageableWindows()
     {
@@ -31,9 +39,13 @@ public sealed class WindowTracker
         return results;
     }
 
-    public static bool IsManageable(IntPtr hWnd)
+    public bool IsManageable(IntPtr hWnd)
     {
         if (!NativeMethods.IsWindowVisible(hWnd))
+            return false;
+
+        NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
+        if (pid == _currentPid)
             return false;
 
         if (NativeMethods.GetWindow(hWnd, NativeMethods.GW_OWNER) != IntPtr.Zero)
@@ -55,5 +67,63 @@ public sealed class WindowTracker
             return false;
 
         return true;
+    }
+
+    public static string GetWindowTitle(IntPtr hWnd)
+    {
+        int len = NativeMethods.GetWindowTextLength(hWnd);
+        if (len <= 0) return string.Empty;
+
+        var sb = new StringBuilder(len + 1);
+        NativeMethods.GetWindowText(hWnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    public static ImageSource? GetWindowIcon(IntPtr hWnd)
+    {
+        try
+        {
+            IntPtr hIcon = IntPtr.Zero;
+
+            NativeMethods.SendMessageTimeout(hWnd, NativeMethods.WM_GETICON, (IntPtr)NativeMethods.ICON_BIG, IntPtr.Zero, 2, 100, out hIcon);
+            if (hIcon == IntPtr.Zero)
+                NativeMethods.SendMessageTimeout(hWnd, NativeMethods.WM_GETICON, (IntPtr)NativeMethods.ICON_SMALL2, IntPtr.Zero, 2, 100, out hIcon);
+            if (hIcon == IntPtr.Zero)
+                NativeMethods.SendMessageTimeout(hWnd, NativeMethods.WM_GETICON, (IntPtr)NativeMethods.ICON_SMALL, IntPtr.Zero, 2, 100, out hIcon);
+            if (hIcon == IntPtr.Zero)
+                hIcon = NativeMethods.GetClassLongPtr(hWnd, NativeMethods.GCLP_HICON);
+            if (hIcon == IntPtr.Zero)
+                hIcon = NativeMethods.GetClassLongPtr(hWnd, NativeMethods.GCLP_HICONSM);
+
+            if (hIcon != IntPtr.Zero)
+            {
+                var src = Imaging.CreateBitmapSourceFromHIcon(hIcon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                src.Freeze();
+                return src;
+            }
+
+            NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
+            if (pid != 0)
+            {
+                using var proc = Process.GetProcessById((int)pid);
+                string? path = proc.MainModule?.FileName;
+                if (!string.IsNullOrEmpty(path))
+                {
+                    using var icon = Icon.ExtractAssociatedIcon(path);
+                    if (icon is not null)
+                    {
+                        var src = Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                        src.Freeze();
+                        return src;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore access denied on elevated processes
+        }
+
+        return null;
     }
 }

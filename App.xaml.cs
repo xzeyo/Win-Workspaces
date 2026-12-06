@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Windows;
 using Forms = System.Windows.Forms;
 using Workspaces.Core;
+using Workspaces.UI;
 
 namespace Workspaces;
 
@@ -13,6 +14,9 @@ public partial class App : System.Windows.Application
     private HotkeyManager _hotkeys = null!;
     private Forms.NotifyIcon _trayIcon = null!;
 
+    private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
+    private WorkspaceOverviewWindow? _overviewWindow;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -22,12 +26,48 @@ public partial class App : System.Windows.Application
         _engine = new WorkspaceEngine(_monitors, _tracker);
         _hotkeys = new HotkeyManager();
 
+        _engine.WorkspaceSwitched += OnWorkspaceSwitched;
+
         AppDomain.CurrentDomain.UnhandledException += (_, _) => _engine.RestoreAllWindows();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => _engine.RestoreAllWindows();
         DispatcherUnhandledException += (_, _) => _engine.RestoreAllWindows();
 
         RegisterDefaultHotkeys();
         SetupTrayIcon();
+    }
+
+    private void OnWorkspaceSwitched(MonitorState monitor, int activeWs, int totalWs, WorkspaceMode mode)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!_osdByMonitor.TryGetValue(monitor.Handle, out var osd))
+            {
+                osd = new WorkspaceOsdWindow();
+                _osdByMonitor[monitor.Handle] = osd;
+            }
+            osd.ShowIndicator(monitor, activeWs, totalWs, mode);
+        });
+    }
+
+    private void ToggleOverview()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_overviewWindow is { IsVisible: true })
+            {
+                _overviewWindow.Close();
+                _overviewWindow = null;
+                return;
+            }
+
+            var data = _engine.GetOverviewForActiveMonitor();
+            if (data is null)
+                return;
+
+            _overviewWindow = new WorkspaceOverviewWindow(data, ws => _engine.SwitchWorkspace(ws));
+            _overviewWindow.Closed += (_, _) => _overviewWindow = null;
+            _overviewWindow.Show();
+        });
     }
 
     private void RegisterDefaultHotkeys()
@@ -40,24 +80,27 @@ public partial class App : System.Windows.Application
             _hotkeys.Register(NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT, vk, () => _engine.MoveActiveWindowToWorkspace(ws));
         }
 
-        _hotkeys.Register(NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT, 0x4D, ToggleMode);
-        _hotkeys.Register(NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT, 0x52, () => _engine.RestoreAllWindows());
+        _hotkeys.Register(NativeMethods.MOD_ALT, 0x4F, ToggleOverview); // Alt + O
+        _hotkeys.Register(NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT, 0x4D, ToggleMode); // Ctrl + Alt + M
+        _hotkeys.Register(NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT, 0x52, () => _engine.RestoreAllWindows()); // Ctrl + Alt + R
     }
 
     private void ToggleMode()
     {
-        _engine.Mode = _engine.Mode == WorkspaceMode.Independent
+        var nextMode = _engine.Mode == WorkspaceMode.Independent
             ? WorkspaceMode.Global
             : WorkspaceMode.Independent;
 
-        _trayIcon.ShowBalloonTip(1500, "Workspaces", $"Mode: {_engine.Mode}", Forms.ToolTipIcon.Info);
+        _engine.SetMode(nextMode);
+        _trayIcon.ShowBalloonTip(1500, "Workspaces", $"Mode: {nextMode}", Forms.ToolTipIcon.Info);
     }
 
     private void SetupTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
-        menu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
+        menu.Items.Add("Workspace Overview (Alt + O)", null, (_, _) => ToggleOverview());
+        menu.Items.Add("Toggle Independent / Global (Ctrl + Alt + M)", null, (_, _) => ToggleMode());
+        menu.Items.Add("Restore All Windows (Ctrl + Alt + R)", null, (_, _) => _engine.RestoreAllWindows());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Shutdown());
 
@@ -74,6 +117,9 @@ public partial class App : System.Windows.Application
     {
         _engine.RestoreAllWindows();
         _hotkeys.Dispose();
+        foreach (var osd in _osdByMonitor.Values)
+            osd.Close();
+        _overviewWindow?.Close();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         base.OnExit(e);
