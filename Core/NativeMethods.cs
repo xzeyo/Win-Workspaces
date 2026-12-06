@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Workspaces.Core;
 
-internal static class NativeMethods
+public static class NativeMethods
 {
     public const int SW_HIDE = 0;
     public const int SW_SHOW = 5;
