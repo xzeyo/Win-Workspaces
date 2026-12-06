@@ -15,12 +15,23 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _modeCombo;
     private readonly ComboBox _targetCombo;
     private readonly ComboBox _countCombo;
+    private readonly CheckBox _wrapAroundCheck;
     private readonly CheckBox _showOsdCheck;
+    private readonly CheckBox _startupCheck;
+
     private readonly ComboBox _switchModCombo;
     private readonly ComboBox _moveModCombo;
+    private readonly TextBox _nextWsBox;
+    private readonly TextBox _prevWsBox;
+    private readonly TextBox _nextMonBox;
+    private readonly TextBox _prevMonBox;
+    private readonly TextBox _togglePinBox;
     private readonly TextBox _overviewBox;
     private readonly TextBox _toggleModeBox;
     private readonly TextBox _restoreAllBox;
+
+    private readonly TextBox _pinnedProcsBox;
+    private readonly TextBox _ignoredProcsBox;
     private readonly TextBlock _statusText;
 
     private static readonly string[] ModifierPresets =
@@ -38,7 +49,8 @@ public sealed class SettingsWindow : Window
         _onSaveAndApply = onSaveAndApply;
 
         Title = "Workspaces Settings";
-        Width = 460;
+        Width = 490;
+        MaxHeight = 700;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -51,20 +63,24 @@ public sealed class SettingsWindow : Window
         _targetCombo = CreateCombo(["Cursor", "FocusedWindow"], cfg.TargetMode.ToString());
         _countCombo = CreateCombo(["2", "3", "4", "5", "6", "7", "8", "9"], cfg.WorkspaceCount.ToString());
 
-        _showOsdCheck = new CheckBox
-        {
-            Content = "Show workspace indicator (OSD) on switch",
-            IsChecked = cfg.ShowOsd,
-            Foreground = Brushes.White,
-            Margin = new Thickness(0, 6, 0, 12)
-        };
+        _wrapAroundCheck = CreateCheck("Wrap around when cycling Next / Previous workspace", cfg.WrapAround);
+        _showOsdCheck = CreateCheck("Show workspace indicator (OSD) on switch", cfg.ShowOsd);
+        _startupCheck = CreateCheck("Start automatically with Windows", StartupManager.IsEnabled() || cfg.StartWithWindows);
 
         _switchModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.SwitchModifier, editable: true);
         _moveModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.MoveModifier, editable: true);
 
+        _nextWsBox = CreateHotkeyBox(cfg.Keybinds.NextWorkspace);
+        _prevWsBox = CreateHotkeyBox(cfg.Keybinds.PrevWorkspace);
+        _nextMonBox = CreateHotkeyBox(cfg.Keybinds.MoveToNextMonitor);
+        _prevMonBox = CreateHotkeyBox(cfg.Keybinds.MoveToPrevMonitor);
+        _togglePinBox = CreateHotkeyBox(cfg.Keybinds.TogglePin);
         _overviewBox = CreateHotkeyBox(cfg.Keybinds.Overview);
         _toggleModeBox = CreateHotkeyBox(cfg.Keybinds.ToggleMode);
         _restoreAllBox = CreateHotkeyBox(cfg.Keybinds.RestoreAll);
+
+        _pinnedProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.PinnedProcesses), "e.g. Spotify, Discord");
+        _ignoredProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.IgnoredProcesses), "e.g. Taskmgr, ShareX");
 
         _statusText = new TextBlock
         {
@@ -79,33 +95,52 @@ public sealed class SettingsWindow : Window
 
     private UIElement BuildLayout()
     {
-        var root = new StackPanel { Margin = new Thickness(20) };
+        var form = new StackPanel { Margin = new Thickness(20, 16, 20, 12) };
 
-        root.Children.Add(new TextBlock
+        form.Children.Add(new TextBlock
         {
             Text = "Workspaces Settings",
             FontSize = 18,
             FontWeight = FontWeights.Bold,
             Foreground = Brushes.White,
-            Margin = new Thickness(0, 0, 0, 14)
+            Margin = new Thickness(0, 0, 0, 12)
         });
 
-        root.Children.Add(CreateSectionHeader("General"));
-        root.Children.Add(CreateRow("Workspace Mode", _modeCombo));
-        root.Children.Add(CreateRow("Active Monitor Target", _targetCombo));
-        root.Children.Add(CreateRow("Workspaces per Monitor", _countCombo));
-        root.Children.Add(_showOsdCheck);
+        form.Children.Add(CreateSectionHeader("General"));
+        form.Children.Add(CreateRow("Workspace Mode", _modeCombo));
+        form.Children.Add(CreateRow("Active Monitor Target", _targetCombo));
+        form.Children.Add(CreateRow("Workspaces per Monitor", _countCombo));
+        form.Children.Add(_wrapAroundCheck);
+        form.Children.Add(_showOsdCheck);
+        form.Children.Add(_startupCheck);
 
-        root.Children.Add(CreateSectionHeader("Keybinds (Click box and press combo)"));
-        root.Children.Add(CreateRow("Switch Workspace (+ 1..N)", _switchModCombo));
-        root.Children.Add(CreateRow("Move Window (+ 1..N)", _moveModCombo));
-        root.Children.Add(CreateRow("Workspace Overview", _overviewBox));
-        root.Children.Add(CreateRow("Toggle Independent / Global", _toggleModeBox));
-        root.Children.Add(CreateRow("Restore All Windows", _restoreAllBox));
+        form.Children.Add(CreateSectionHeader("Keybinds (Click box and press combo)"));
+        form.Children.Add(CreateRow("Switch Workspace (+ 1..N)", _switchModCombo));
+        form.Children.Add(CreateRow("Move Window (+ 1..N)", _moveModCombo));
+        form.Children.Add(CreateRow("Next Workspace", _nextWsBox));
+        form.Children.Add(CreateRow("Previous Workspace", _prevWsBox));
+        form.Children.Add(CreateRow("Move Window to Next Monitor", _nextMonBox));
+        form.Children.Add(CreateRow("Move Window to Prev Monitor", _prevMonBox));
+        form.Children.Add(CreateRow("Pin / Unpin Active Window", _togglePinBox));
+        form.Children.Add(CreateRow("Workspace Overview", _overviewBox));
+        form.Children.Add(CreateRow("Toggle Independent / Global", _toggleModeBox));
+        form.Children.Add(CreateRow("Restore All Windows", _restoreAllBox));
 
-        root.Children.Add(_statusText);
+        form.Children.Add(CreateSectionHeader("Process Rules (Comma-separated names)"));
+        form.Children.Add(CreateRow("Always Pinned Apps", _pinnedProcsBox));
+        form.Children.Add(CreateRow("Ignored Apps", _ignoredProcsBox));
 
-        var buttonsRow = new DockPanel { Margin = new Thickness(0, 16, 0, 0) };
+        form.Children.Add(_statusText);
+
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = 570,
+            Content = form
+        };
+
+        var buttonsRow = new DockPanel { Margin = new Thickness(20, 10, 20, 16) };
 
         var openConfigBtn = CreateButton("Open config.json", isPrimary: false);
         openConfigBtn.Click += (_, _) =>
@@ -136,8 +171,11 @@ public sealed class SettingsWindow : Window
         rightButtons.Children.Add(saveBtn);
         buttonsRow.Children.Add(rightButtons);
 
-        root.Children.Add(buttonsRow);
-        return root;
+        var wrapper = new DockPanel();
+        DockPanel.SetDock(buttonsRow, Dock.Bottom);
+        wrapper.Children.Add(buttonsRow);
+        wrapper.Children.Add(scroller);
+        return wrapper;
     }
 
     private void SaveAndApply()
@@ -147,16 +185,30 @@ public sealed class SettingsWindow : Window
             Mode = Enum.TryParse<WorkspaceMode>(_modeCombo.SelectedItem?.ToString(), out var m) ? m : WorkspaceMode.Independent,
             TargetMode = Enum.TryParse<MonitorTargetMode>(_targetCombo.SelectedItem?.ToString(), out var t) ? t : MonitorTargetMode.Cursor,
             WorkspaceCount = int.TryParse(_countCombo.SelectedItem?.ToString(), out var c) ? c : 4,
+            WrapAround = _wrapAroundCheck.IsChecked ?? true,
             ShowOsd = _showOsdCheck.IsChecked ?? true,
+            StartWithWindows = _startupCheck.IsChecked ?? false,
             Keybinds = new KeybindConfig
             {
                 SwitchModifier = _switchModCombo.Text.Trim(),
                 MoveModifier = _moveModCombo.Text.Trim(),
+                NextWorkspace = _nextWsBox.Text.Trim(),
+                PrevWorkspace = _prevWsBox.Text.Trim(),
+                MoveToNextMonitor = _nextMonBox.Text.Trim(),
+                MoveToPrevMonitor = _prevMonBox.Text.Trim(),
+                TogglePin = _togglePinBox.Text.Trim(),
                 Overview = _overviewBox.Text.Trim(),
                 ToggleMode = _toggleModeBox.Text.Trim(),
                 RestoreAll = _restoreAllBox.Text.Trim()
+            },
+            Rules = new WindowRulesConfig
+            {
+                PinnedProcesses = ParseList(_pinnedProcsBox.Text),
+                IgnoredProcesses = ParseList(_ignoredProcsBox.Text)
             }
         };
+
+        StartupManager.SetEnabled(updated.StartWithWindows);
 
         var warnings = _onSaveAndApply(updated);
         if (warnings.Count == 0)
@@ -177,15 +229,37 @@ public sealed class SettingsWindow : Window
         _modeCombo.SelectedItem = def.Mode.ToString();
         _targetCombo.SelectedItem = def.TargetMode.ToString();
         _countCombo.SelectedItem = def.WorkspaceCount.ToString();
+        _wrapAroundCheck.IsChecked = def.WrapAround;
         _showOsdCheck.IsChecked = def.ShowOsd;
+        _startupCheck.IsChecked = def.StartWithWindows;
         _switchModCombo.Text = def.Keybinds.SwitchModifier;
         _moveModCombo.Text = def.Keybinds.MoveModifier;
+        _nextWsBox.Text = def.Keybinds.NextWorkspace;
+        _prevWsBox.Text = def.Keybinds.PrevWorkspace;
+        _nextMonBox.Text = def.Keybinds.MoveToNextMonitor;
+        _prevMonBox.Text = def.Keybinds.MoveToPrevMonitor;
+        _togglePinBox.Text = def.Keybinds.TogglePin;
         _overviewBox.Text = def.Keybinds.Overview;
         _toggleModeBox.Text = def.Keybinds.ToggleMode;
         _restoreAllBox.Text = def.Keybinds.RestoreAll;
+        _pinnedProcsBox.Text = string.Empty;
+        _ignoredProcsBox.Text = string.Empty;
         _statusText.Foreground = new SolidColorBrush(Color.FromRgb(170, 180, 198));
         _statusText.Text = "Defaults restored. Click Save & Apply to confirm.";
     }
+
+    private static List<string> ParseList(string raw) =>
+        raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+           .Distinct(StringComparer.OrdinalIgnoreCase)
+           .ToList();
+
+    private static CheckBox CreateCheck(string text, bool isChecked) => new()
+    {
+        Content = text,
+        IsChecked = isChecked,
+        Foreground = Brushes.White,
+        Margin = new Thickness(0, 4, 0, 6)
+    };
 
     private static TextBlock CreateSectionHeader(string text) => new()
     {
@@ -193,21 +267,21 @@ public sealed class SettingsWindow : Window
         FontSize = 11,
         FontWeight = FontWeights.SemiBold,
         Foreground = new SolidColorBrush(Color.FromRgb(135, 155, 185)),
-        Margin = new Thickness(0, 6, 0, 8)
+        Margin = new Thickness(0, 10, 0, 8)
     };
 
     private static Grid CreateRow(string label, UIElement control)
     {
-        var grid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        var grid = new Grid { Margin = new Thickness(0, 0, 0, 7) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(185) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(195) });
 
         var lbl = new TextBlock
         {
             Text = label,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = new SolidColorBrush(Color.FromRgb(225, 230, 240)),
-            FontSize = 13
+            FontSize = 12.5
         };
         Grid.SetColumn(lbl, 0);
         Grid.SetColumn(control, 1);
@@ -222,7 +296,7 @@ public sealed class SettingsWindow : Window
         var combo = new ComboBox
         {
             IsEditable = editable,
-            Height = 28,
+            Height = 27,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         foreach (var item in items)
@@ -236,12 +310,25 @@ public sealed class SettingsWindow : Window
         return combo;
     }
 
+    private static TextBox CreateTextBox(string initialValue, string tooltip) => new()
+    {
+        Text = initialValue,
+        Height = 27,
+        VerticalContentAlignment = VerticalAlignment.Center,
+        Padding = new Thickness(8, 0, 8, 0),
+        Background = new SolidColorBrush(Color.FromRgb(30, 35, 46)),
+        Foreground = Brushes.White,
+        CaretBrush = Brushes.White,
+        BorderBrush = new SolidColorBrush(Color.FromRgb(75, 90, 118)),
+        ToolTip = tooltip
+    };
+
     private static TextBox CreateHotkeyBox(string initialValue)
     {
         var box = new TextBox
         {
             Text = initialValue,
-            Height = 28,
+            Height = 27,
             IsReadOnly = true,
             VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(8, 0, 8, 0),

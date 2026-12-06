@@ -22,13 +22,13 @@ public sealed class WindowTracker
 
     private readonly uint _currentPid = (uint)Environment.ProcessId;
 
-    public List<(IntPtr Hwnd, IntPtr Monitor)> GetVisibleManageableWindows()
+    public List<(IntPtr Hwnd, IntPtr Monitor)> GetVisibleManageableWindows(HashSet<string>? ignoredProcesses = null)
     {
         var results = new List<(IntPtr, IntPtr)>();
 
         NativeMethods.EnumWindows((hWnd, _) =>
         {
-            if (IsManageable(hWnd))
+            if (IsManageable(hWnd, ignoredProcesses))
             {
                 var mon = NativeMethods.MonitorFromWindow(hWnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
                 results.Add((hWnd, mon));
@@ -39,7 +39,7 @@ public sealed class WindowTracker
         return results;
     }
 
-    public bool IsManageable(IntPtr hWnd)
+    public bool IsManageable(IntPtr hWnd, HashSet<string>? ignoredProcesses = null)
     {
         if (!NativeMethods.IsWindowVisible(hWnd))
             return false;
@@ -66,7 +66,29 @@ public sealed class WindowTracker
         if (IgnoredClasses.Contains(className.ToString()))
             return false;
 
+        if (ignoredProcesses is { Count: > 0 })
+        {
+            string? procName = GetProcessName(hWnd);
+            if (!string.IsNullOrEmpty(procName) && ignoredProcesses.Contains(procName))
+                return false;
+        }
+
         return true;
+    }
+
+    public static string? GetProcessName(IntPtr hWnd)
+    {
+        try
+        {
+            NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
+            if (pid == 0) return null;
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public static string GetWindowTitle(IntPtr hWnd)

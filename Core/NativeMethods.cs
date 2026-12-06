@@ -6,8 +6,13 @@ namespace Workspaces.Core;
 public static class NativeMethods
 {
     public const int SW_HIDE = 0;
+    public const int SW_MAXIMIZE = 3;
     public const int SW_SHOW = 5;
     public const int SW_SHOWNA = 8;
+    public const int SW_RESTORE = 9;
+
+    public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOACTIVATE = 0x0010;
 
     public const int GWL_EXSTYLE = -20;
     public const int WS_EX_TRANSPARENT = 0x00000020;
@@ -18,6 +23,7 @@ public static class NativeMethods
     public const uint DWMWA_CLOAKED = 14;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
+    public const int WM_DISPLAYCHANGE = 0x007E;
     public const int WM_HOTKEY = 0x0312;
     public const uint WM_GETICON = 0x007F;
     public const int ICON_SMALL = 0;
@@ -88,7 +94,16 @@ public static class NativeMethods
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);

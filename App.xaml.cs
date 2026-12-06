@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Windows;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Workspaces.Core;
 using Workspaces.UI;
@@ -30,6 +31,8 @@ public partial class App : System.Windows.Application
         _hotkeys = new HotkeyManager();
 
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
+        _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
+        SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
         _config.ConfigChanged += cfg => Dispatcher.Invoke(() => ApplyConfiguration(cfg));
 
         AppDomain.CurrentDomain.UnhandledException += (_, _) => _engine.RestoreAllWindows();
@@ -38,6 +41,22 @@ public partial class App : System.Windows.Application
 
         ApplyConfiguration(_config.Current);
         SetupTrayIcon();
+    }
+
+    private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e) => OnDisplaySettingsChanged();
+
+    private void OnDisplaySettingsChanged()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _engine.HandleDisplaySettingsChanged();
+            var activeHandles = _monitors.Monitors.Select(m => m.Handle).ToHashSet();
+            foreach (var stale in _osdByMonitor.Keys.Where(h => !activeHandles.Contains(h)).ToList())
+            {
+                _osdByMonitor[stale].Close();
+                _osdByMonitor.Remove(stale);
+            }
+        });
     }
 
     private List<string> ApplyConfiguration(AppConfig cfg)
@@ -81,37 +100,39 @@ public partial class App : System.Windows.Application
             warnings.Add($"Invalid move modifier '{cfg.Keybinds.MoveModifier}'");
         }
 
-        if (HotkeyParser.TryParseHotkey(cfg.Keybinds.Overview, out uint ovMod, out uint ovVk))
-        {
-            if (!_hotkeys.Register(ovMod, ovVk, ToggleOverview))
-                warnings.Add($"{cfg.Keybinds.Overview} unavailable");
-        }
-        else
-        {
-            warnings.Add($"Invalid overview hotkey '{cfg.Keybinds.Overview}'");
-        }
-
-        if (HotkeyParser.TryParseHotkey(cfg.Keybinds.ToggleMode, out uint tmMod, out uint tmVk))
-        {
-            if (!_hotkeys.Register(tmMod, tmVk, ToggleMode))
-                warnings.Add($"{cfg.Keybinds.ToggleMode} unavailable");
-        }
-        else
-        {
-            warnings.Add($"Invalid toggle mode hotkey '{cfg.Keybinds.ToggleMode}'");
-        }
-
-        if (HotkeyParser.TryParseHotkey(cfg.Keybinds.RestoreAll, out uint raMod, out uint raVk))
-        {
-            if (!_hotkeys.Register(raMod, raVk, () => _engine.RestoreAllWindows()))
-                warnings.Add($"{cfg.Keybinds.RestoreAll} unavailable");
-        }
-        else
-        {
-            warnings.Add($"Invalid restore hotkey '{cfg.Keybinds.RestoreAll}'");
-        }
+        RegisterSingle(cfg.Keybinds.NextWorkspace, "next workspace", () => _engine.SwitchRelativeWorkspace(1), warnings);
+        RegisterSingle(cfg.Keybinds.PrevWorkspace, "previous workspace", () => _engine.SwitchRelativeWorkspace(-1), warnings);
+        RegisterSingle(cfg.Keybinds.MoveToNextMonitor, "next monitor", () => _engine.MoveActiveWindowToAdjacentMonitor(1), warnings);
+        RegisterSingle(cfg.Keybinds.MoveToPrevMonitor, "previous monitor", () => _engine.MoveActiveWindowToAdjacentMonitor(-1), warnings);
+        RegisterSingle(cfg.Keybinds.TogglePin, "toggle pin", TogglePin, warnings);
+        RegisterSingle(cfg.Keybinds.Overview, "overview", ToggleOverview, warnings);
+        RegisterSingle(cfg.Keybinds.ToggleMode, "toggle mode", ToggleMode, warnings);
+        RegisterSingle(cfg.Keybinds.RestoreAll, "restore all", () => _engine.RestoreAllWindows(), warnings);
 
         return warnings;
+    }
+
+    private void RegisterSingle(string combo, string label, Action callback, List<string> warnings)
+    {
+        if (HotkeyParser.TryParseHotkey(combo, out uint mod, out uint vk))
+        {
+            if (!_hotkeys.Register(mod, vk, callback))
+                warnings.Add($"{combo} unavailable");
+        }
+        else
+        {
+            warnings.Add($"Invalid {label} hotkey '{combo}'");
+        }
+    }
+
+    private void TogglePin()
+    {
+        var result = _engine.TogglePinActiveWindow();
+        if (result is null) return;
+
+        string status = result.Value.IsPinned ? "Pinned across all workspaces" : "Unpinned";
+        string title = string.IsNullOrWhiteSpace(result.Value.Title) ? "Window" : result.Value.Title;
+        _trayIcon.ShowBalloonTip(1500, "Workspaces", $"{title}: {status}", Forms.ToolTipIcon.Info);
     }
 
     private void OnWorkspaceSwitched(MonitorState monitor, int activeWs, int totalWs, WorkspaceMode mode)
@@ -187,6 +208,7 @@ public partial class App : System.Windows.Application
     {
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Workspace Overview", null, (_, _) => ToggleOverview());
+        menu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         menu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
         menu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
@@ -205,6 +227,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
         _engine.RestoreAllWindows();
         _hotkeys.Dispose();
         _config.Dispose();

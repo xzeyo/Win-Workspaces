@@ -26,7 +26,8 @@ public sealed record WindowSnapshot(
     IntPtr Handle,
     string Title,
     NativeMethods.RECT Bounds,
-    ImageSource? Icon);
+    ImageSource? Icon,
+    bool IsPinned);
 
 public sealed record WorkspaceOverviewData(
     MonitorState Monitor,

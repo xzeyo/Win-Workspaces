@@ -45,7 +45,7 @@ public sealed class ConfigManager : IDisposable
     {
         if (!File.Exists(ConfigPath))
         {
-            var defaults = new AppConfig();
+            var defaults = new AppConfig { StartWithWindows = StartupManager.IsEnabled() };
             Save(defaults, notify: false);
             return defaults;
         }
@@ -108,7 +108,7 @@ public sealed class ConfigManager : IDisposable
             }
             catch
             {
-                // Ignore partial writes while user is editing
+                // Ignore partial writes while editing
             }
         });
     }

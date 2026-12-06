@@ -8,6 +8,8 @@ public sealed class HotkeyManager : IDisposable
     private readonly Dictionary<int, Action> _callbacks = [];
     private int _nextId = 1;
 
+    public event Action? DisplayChanged;
+
     public HotkeyManager()
     {
         var parameters = new HwndSourceParameters("WorkspacesHotkeyHost")
@@ -44,6 +46,10 @@ public sealed class HotkeyManager : IDisposable
         {
             action();
             handled = true;
+        }
+        else if (msg == NativeMethods.WM_DISPLAYCHANGE)
+        {
+            DisplayChanged?.Invoke();
         }
         return IntPtr.Zero;
     }

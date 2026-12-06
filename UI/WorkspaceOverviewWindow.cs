@@ -66,7 +66,6 @@ public sealed class WorkspaceOverviewWindow : Window
             : Math.Min(data.WorkspaceCount, data.WorkspaceCount <= 4 ? 4 : 3);
         int rows = (int)Math.Ceiling(data.WorkspaceCount / (double)cols);
 
-        // Compute card preview dimensions so the entire grid fits cleanly inside the monitor
         double maxGridW = (availW * 0.88) - 44;
         double maxGridH = (availH * 0.82) - 80;
 
@@ -159,8 +158,10 @@ public sealed class WorkspaceOverviewWindow : Window
                 {
                     winContent.Children.Add(new TextBlock
                     {
-                        Text = win.Title,
-                        Foreground = new SolidColorBrush(Color.FromRgb(220, 226, 238)),
+                        Text = win.IsPinned ? $"[PIN] {win.Title}" : win.Title,
+                        Foreground = win.IsPinned
+                            ? new SolidColorBrush(Color.FromRgb(255, 224, 130))
+                            : new SolidColorBrush(Color.FromRgb(220, 226, 238)),
                         FontSize = 9,
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         MaxWidth = Math.Max(16, w - 8),
@@ -174,10 +175,14 @@ public sealed class WorkspaceOverviewWindow : Window
                     Width = w,
                     Height = h,
                     CornerRadius = new CornerRadius(4),
-                    Background = new SolidColorBrush(Color.FromArgb(200, 52, 62, 82)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(160, 120, 165, 255)),
+                    Background = win.IsPinned
+                        ? new SolidColorBrush(Color.FromArgb(205, 76, 66, 38))
+                        : new SolidColorBrush(Color.FromArgb(200, 52, 62, 82)),
+                    BorderBrush = win.IsPinned
+                        ? new SolidColorBrush(Color.FromArgb(220, 255, 200, 80))
+                        : new SolidColorBrush(Color.FromArgb(160, 120, 165, 255)),
                     BorderThickness = new Thickness(1),
-                    ToolTip = win.Title,
+                    ToolTip = win.IsPinned ? $"{win.Title} (Pinned)" : win.Title,
                     Child = winContent
                 };
 

@@ -74,6 +74,16 @@ public static class HotkeyParser
             return false;
 
         string keyPart = parts[^1];
+        keyPart = keyPart.ToLowerInvariant() switch
+        {
+            "leftarrow" => "Left",
+            "rightarrow" => "Right",
+            "uparrow" => "Up",
+            "downarrow" => "Down",
+            "esc" => "Escape",
+            _ => keyPart
+        };
+
         if (keyPart.Length == 1 && char.IsDigit(keyPart[0]))
             keyPart = "D" + keyPart;
 
