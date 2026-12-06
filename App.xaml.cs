@@ -17,6 +17,8 @@ public partial class App : System.Windows.Application
     private Forms.NotifyIcon _trayIcon = null!;
 
     private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
+    private readonly Dictionary<IntPtr, WorkspaceBarWindow> _barsByMonitor = [];
+    private readonly Dictionary<IntPtr, (WorkspaceTransitionOverlay Overlay, int Direction)> _pendingTransitions = [];
     private WorkspaceOverviewWindow? _overviewWindow;
     private SettingsWindow? _settingsWindow;
 
@@ -30,6 +32,7 @@ public partial class App : System.Windows.Application
         _engine = new WorkspaceEngine(_monitors, _tracker);
         _hotkeys = new HotkeyManager();
 
+        _engine.BeforeWorkspaceSwitch += OnBeforeWorkspaceSwitch;
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
         _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
@@ -56,13 +59,103 @@ public partial class App : System.Windows.Application
                 _osdByMonitor[stale].Close();
                 _osdByMonitor.Remove(stale);
             }
+            SyncPersistentBars();
         });
     }
 
     private List<string> ApplyConfiguration(AppConfig cfg)
     {
         _engine.ApplyConfig(cfg);
+        SyncPersistentBars();
         return RegisterConfiguredHotkeys(cfg);
+    }
+
+    private void SyncPersistentBars()
+    {
+        if (!_config.Current.ShowPersistentBar)
+        {
+            foreach (var bar in _barsByMonitor.Values)
+                bar.Close();
+            _barsByMonitor.Clear();
+            return;
+        }
+
+        _monitors.Refresh();
+        var enabledMonitors = _monitors.Monitors
+            .Where(m => !_engine.IsMonitorDisabled(m.Handle))
+            .ToDictionary(m => m.Handle, m => m);
+
+        foreach (var stale in _barsByMonitor.Keys.Where(h => !enabledMonitors.ContainsKey(h)).ToList())
+        {
+            _barsByMonitor[stale].Close();
+            _barsByMonitor.Remove(stale);
+        }
+
+        foreach (var (handle, mon) in enabledMonitors)
+        {
+            int activeWs = _engine.GetActiveWorkspace(handle);
+            if (_barsByMonitor.TryGetValue(handle, out var bar))
+            {
+                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition);
+            }
+            else
+            {
+                var newBar = new WorkspaceBarWindow(
+                    mon,
+                    activeWs,
+                    _config.Current.WorkspaceCount,
+                    _config.Current.PersistentBarPosition,
+                    (monHandle, ws) => _engine.SwitchWorkspaceOnMonitor(monHandle, ws),
+                    monHandle => ToggleOverviewForMonitor(monHandle),
+                    OpenSettings);
+                _barsByMonitor[handle] = newBar;
+                newBar.Show();
+                newBar.Reposition();
+            }
+        }
+    }
+
+    private void OnBeforeWorkspaceSwitch(MonitorState monitor, int fromWs, int toWs)
+    {
+        if (_config.Current.AnimationStyle == SwitchAnimationStyle.None)
+            return;
+
+        Dispatcher.Invoke(() =>
+        {
+            if (_pendingTransitions.Remove(monitor.Handle, out var old))
+                old.Overlay.Close();
+
+            var overlay = WorkspaceTransitionOverlay.CaptureAndShow(monitor);
+            if (overlay is not null)
+                _pendingTransitions[monitor.Handle] = (overlay, toWs >= fromWs ? 1 : -1);
+        });
+    }
+
+    private void OnWorkspaceSwitched(MonitorState monitor, int activeWs, int totalWs, WorkspaceMode mode)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_pendingTransitions.Remove(monitor.Handle, out var pending))
+            {
+                pending.Overlay.PlayAndClose(
+                    _config.Current.AnimationStyle,
+                    _config.Current.AnimationDurationMs,
+                    pending.Direction);
+            }
+
+            if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
+                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition);
+
+            if (_config.Current.ShowOsd)
+            {
+                if (!_osdByMonitor.TryGetValue(monitor.Handle, out var osd))
+                {
+                    osd = new WorkspaceOsdWindow();
+                    _osdByMonitor[monitor.Handle] = osd;
+                }
+                osd.ShowIndicator(monitor, activeWs, totalWs, mode);
+            }
+        });
     }
 
     private List<string> RegisterConfiguredHotkeys(AppConfig cfg)
@@ -135,23 +228,13 @@ public partial class App : System.Windows.Application
         _trayIcon.ShowBalloonTip(1500, "Workspaces", $"{title}: {status}", Forms.ToolTipIcon.Info);
     }
 
-    private void OnWorkspaceSwitched(MonitorState monitor, int activeWs, int totalWs, WorkspaceMode mode)
+    private void ToggleOverview()
     {
-        if (!_config.Current.ShowOsd)
-            return;
-
-        Dispatcher.Invoke(() =>
-        {
-            if (!_osdByMonitor.TryGetValue(monitor.Handle, out var osd))
-            {
-                osd = new WorkspaceOsdWindow();
-                _osdByMonitor[monitor.Handle] = osd;
-            }
-            osd.ShowIndicator(monitor, activeWs, totalWs, mode);
-        });
+        var activeMon = _monitors.GetActiveMonitor(_config.Current.TargetMode);
+        ToggleOverviewForMonitor(activeMon);
     }
 
-    private void ToggleOverview()
+    private void ToggleOverviewForMonitor(IntPtr monitorHandle)
     {
         Dispatcher.Invoke(() =>
         {
@@ -162,11 +245,11 @@ public partial class App : System.Windows.Application
                 return;
             }
 
-            var data = _engine.GetOverviewForActiveMonitor();
+            var data = _engine.GetOverviewForMonitor(monitorHandle);
             if (data is null)
                 return;
 
-            _overviewWindow = new WorkspaceOverviewWindow(data, ws => _engine.SwitchWorkspace(ws));
+            _overviewWindow = new WorkspaceOverviewWindow(data, ws => _engine.SwitchWorkspaceOnMonitor(monitorHandle, ws));
             _overviewWindow.Closed += (_, _) => _overviewWindow = null;
             _overviewWindow.Show();
         });
@@ -233,6 +316,10 @@ public partial class App : System.Windows.Application
         _config.Dispose();
         foreach (var osd in _osdByMonitor.Values)
             osd.Close();
+        foreach (var bar in _barsByMonitor.Values)
+            bar.Close();
+        foreach (var pending in _pendingTransitions.Values)
+            pending.Overlay.Close();
         _overviewWindow?.Close();
         _settingsWindow?.Close();
         _trayIcon.Visible = false;

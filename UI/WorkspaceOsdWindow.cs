@@ -109,7 +109,7 @@ public sealed class WorkspaceOsdWindow : Window
         double monBottom = monitor.WorkArea.Bottom / scale;
 
         Left = monLeft + (monWidth - ActualWidth) / 2.0;
-        Top = monBottom - ActualHeight - 48;
+        Top = monBottom - ActualHeight - 56;
 
         _hideTimer.Start();
     }

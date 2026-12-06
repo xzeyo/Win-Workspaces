@@ -7,6 +7,10 @@ public sealed class AppConfig
     public int WorkspaceCount { get; set; } = 4;
     public bool WrapAround { get; set; } = true;
     public bool ShowOsd { get; set; } = true;
+    public bool ShowPersistentBar { get; set; } = false;
+    public BarPosition PersistentBarPosition { get; set; } = BarPosition.Bottom;
+    public SwitchAnimationStyle AnimationStyle { get; set; } = SwitchAnimationStyle.Slide;
+    public int AnimationDurationMs { get; set; } = 180;
     public bool StartWithWindows { get; set; } = false;
     public List<string> DisabledMonitors { get; set; } = [];
     public KeybindConfig Keybinds { get; set; } = new();
@@ -15,6 +19,7 @@ public sealed class AppConfig
     public void Normalize()
     {
         WorkspaceCount = Math.Clamp(WorkspaceCount, 2, 9);
+        AnimationDurationMs = Math.Clamp(AnimationDurationMs, 60, 600);
         DisabledMonitors ??= [];
         Keybinds ??= new KeybindConfig();
         Rules ??= new WindowRulesConfig();

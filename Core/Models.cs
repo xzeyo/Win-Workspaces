@@ -14,6 +14,19 @@ public enum MonitorTargetMode
     FocusedWindow
 }
 
+public enum SwitchAnimationStyle
+{
+    None,
+    Fade,
+    Slide
+}
+
+public enum BarPosition
+{
+    Bottom,
+    Top
+}
+
 public sealed record MonitorState(
     IntPtr Handle,
     string DeviceName,

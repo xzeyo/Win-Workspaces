@@ -21,6 +21,7 @@ public sealed class WorkspaceEngine
     public int WorkspaceCount { get; set; } = 4;
     public bool WrapAround { get; set; } = true;
 
+    public event Action<MonitorState, int, int>? BeforeWorkspaceSwitch;
     public event Action<MonitorState, int, int, WorkspaceMode>? WorkspaceSwitched;
 
     public WorkspaceEngine(MonitorManager monitors, WindowTracker tracker)
@@ -29,6 +30,12 @@ public sealed class WorkspaceEngine
         _tracker = tracker;
         SyncMonitors();
         CaptureVisibleWindows();
+    }
+
+    public int GetActiveWorkspace(IntPtr monitorHandle)
+    {
+        _activeWorkspacePerMonitor.TryAdd(monitorHandle, 1);
+        return _activeWorkspacePerMonitor[monitorHandle];
     }
 
     public bool IsMonitorDisabled(IntPtr monitorHandle)
@@ -60,15 +67,12 @@ public sealed class WorkspaceEngine
 
         SyncMonitors();
 
-        // 1. Clamp active workspace per monitor if WorkspaceCount was reduced
         foreach (var monHandle in _activeWorkspacePerMonitor.Keys.ToList())
         {
             if (_activeWorkspacePerMonitor[monHandle] > WorkspaceCount)
                 _activeWorkspacePerMonitor[monHandle] = WorkspaceCount;
         }
 
-        // 2. Migrate any windows from removed workspaces (> WorkspaceCount) into the new last workspace,
-        //    and unhide all windows on disabled monitors or newly ignored/pinned apps.
         foreach (var (hwnd, state) in _windowMap.ToList())
         {
             if (!NativeMethods.IsWindow(hwnd))
@@ -204,14 +208,18 @@ public sealed class WorkspaceEngine
 
     public void SwitchWorkspace(int targetWorkspace, bool forceNotify = false)
     {
+        var activeMon = _monitors.GetActiveMonitor(TargetMode);
+        SwitchWorkspaceOnMonitor(activeMon, targetWorkspace, forceNotify);
+    }
+
+    public void SwitchWorkspaceOnMonitor(IntPtr targetMonitorHandle, int targetWorkspace, bool forceNotify = false)
+    {
         if (targetWorkspace < 1 || targetWorkspace > WorkspaceCount)
             return;
 
         SyncMonitors();
         CaptureVisibleWindows();
         PruneClosedWindows();
-
-        var focusTargetMon = _monitors.GetActiveMonitor(TargetMode);
 
         if (Mode == WorkspaceMode.Global)
         {
@@ -220,20 +228,22 @@ public sealed class WorkspaceEngine
                 if (_disabledMonitors.Contains(mon.DeviceName))
                     continue;
 
-                bool changed = SwitchMonitorWorkspace(mon.Handle, targetWorkspace, restoreFocus: mon.Handle == focusTargetMon);
+                bool changed = SwitchMonitorWorkspace(mon, targetWorkspace, restoreFocus: mon.Handle == targetMonitorHandle);
                 if (changed || forceNotify)
                     WorkspaceSwitched?.Invoke(mon, targetWorkspace, WorkspaceCount, Mode);
             }
         }
         else
         {
-            if (IsMonitorDisabled(focusTargetMon))
+            if (IsMonitorDisabled(targetMonitorHandle))
                 return;
 
-            SwitchMonitorWorkspace(focusTargetMon, targetWorkspace, restoreFocus: true);
-            var monState = _monitors.GetMonitorByHandle(focusTargetMon);
-            if (monState is not null)
-                WorkspaceSwitched?.Invoke(monState, targetWorkspace, WorkspaceCount, Mode);
+            var monState = _monitors.GetMonitorByHandle(targetMonitorHandle);
+            if (monState is null)
+                return;
+
+            SwitchMonitorWorkspace(monState, targetWorkspace, restoreFocus: true);
+            WorkspaceSwitched?.Invoke(monState, targetWorkspace, WorkspaceCount, Mode);
         }
     }
 
@@ -366,17 +376,16 @@ public sealed class WorkspaceEngine
         return false;
     }
 
-    public WorkspaceOverviewData? GetOverviewForActiveMonitor()
+    public WorkspaceOverviewData? GetOverviewForMonitor(IntPtr monitorHandle)
     {
         SyncMonitors();
         CaptureVisibleWindows();
         PruneClosedWindows();
 
-        var activeMonHandle = _monitors.GetActiveMonitor(TargetMode);
-        if (IsMonitorDisabled(activeMonHandle))
+        if (IsMonitorDisabled(monitorHandle))
             return null;
 
-        var monState = _monitors.GetMonitorByHandle(activeMonHandle);
+        var monState = _monitors.GetMonitorByHandle(monitorHandle);
         if (monState is null)
             return null;
 
@@ -415,6 +424,12 @@ public sealed class WorkspaceEngine
         return new WorkspaceOverviewData(monState, activeWs, WorkspaceCount, Mode, byWorkspace);
     }
 
+    public WorkspaceOverviewData? GetOverviewForActiveMonitor()
+    {
+        var activeMonHandle = _monitors.GetActiveMonitor(TargetMode);
+        return GetOverviewForMonitor(activeMonHandle);
+    }
+
     public void RestoreAllWindows()
     {
         foreach (var hwnd in _hiddenWindows.ToList())
@@ -425,12 +440,15 @@ public sealed class WorkspaceEngine
         _hiddenWindows.Clear();
     }
 
-    private bool SwitchMonitorWorkspace(IntPtr monitor, int targetWorkspace, bool restoreFocus)
+    private bool SwitchMonitorWorkspace(MonitorState monState, int targetWorkspace, bool restoreFocus)
     {
+        var monitor = monState.Handle;
         _activeWorkspacePerMonitor.TryAdd(monitor, 1);
         int previousWorkspace = _activeWorkspacePerMonitor[monitor];
         if (previousWorkspace == targetWorkspace)
             return false;
+
+        BeforeWorkspaceSwitch?.Invoke(monState, previousWorkspace, targetWorkspace);
 
         var fg = NativeMethods.GetForegroundWindow();
         if (fg != IntPtr.Zero && _windowMap.TryGetValue(fg, out var fgState)

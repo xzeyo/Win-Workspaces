@@ -17,8 +17,13 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _targetCombo;
     private readonly ComboBox _countCombo;
     private readonly CheckBox _wrapAroundCheck;
-    private readonly CheckBox _showOsdCheck;
     private readonly CheckBox _startupCheck;
+
+    private readonly ComboBox _animStyleCombo;
+    private readonly ComboBox _animDurationCombo;
+    private readonly CheckBox _showOsdCheck;
+    private readonly CheckBox _showBarCheck;
+    private readonly ComboBox _barPosCombo;
 
     private readonly Dictionary<string, CheckBox> _monitorChecks = [];
 
@@ -53,8 +58,8 @@ public sealed class SettingsWindow : Window
         _onSaveAndApply = onSaveAndApply;
 
         Title = "Workspaces Settings";
-        Width = 490;
-        MaxHeight = 720;
+        Width = 500;
+        MaxHeight = 740;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -69,8 +74,13 @@ public sealed class SettingsWindow : Window
         _countCombo = CreateCombo(["2", "3", "4", "5", "6", "7", "8", "9"], cfg.WorkspaceCount.ToString());
 
         _wrapAroundCheck = CreateCheck("Wrap around when cycling Next / Previous workspace", cfg.WrapAround);
-        _showOsdCheck = CreateCheck("Show workspace indicator (OSD) on switch", cfg.ShowOsd);
         _startupCheck = CreateCheck("Start automatically with Windows", StartupManager.IsEnabled() || cfg.StartWithWindows);
+
+        _animStyleCombo = CreateCombo(["None", "Fade", "Slide"], cfg.AnimationStyle.ToString());
+        _animDurationCombo = CreateCombo(["100", "140", "180", "240", "320"], cfg.AnimationDurationMs.ToString(), editable: true);
+        _showOsdCheck = CreateCheck("Show fade-out workspace indicator (OSD) on switch", cfg.ShowOsd);
+        _showBarCheck = CreateCheck("Show persistent clickable workspace bar per monitor", cfg.ShowPersistentBar);
+        _barPosCombo = CreateCombo(["Bottom", "Top"], cfg.PersistentBarPosition.ToString());
 
         var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < _monitors.Monitors.Count; i++)
@@ -126,8 +136,14 @@ public sealed class SettingsWindow : Window
         form.Children.Add(CreateRow("Active Monitor Target", _targetCombo));
         form.Children.Add(CreateRow("Workspaces per Monitor", _countCombo));
         form.Children.Add(_wrapAroundCheck);
-        form.Children.Add(_showOsdCheck);
         form.Children.Add(_startupCheck);
+
+        form.Children.Add(CreateSectionHeader("Visuals & Animations"));
+        form.Children.Add(CreateRow("Switch Animation", _animStyleCombo));
+        form.Children.Add(CreateRow("Animation Duration (ms)", _animDurationCombo));
+        form.Children.Add(_showOsdCheck);
+        form.Children.Add(_showBarCheck);
+        form.Children.Add(CreateRow("Persistent Bar Position", _barPosCombo));
 
         form.Children.Add(CreateSectionHeader("Enabled Monitors (Uncheck to disable workspaces)"));
         foreach (var check in _monitorChecks.Values)
@@ -155,7 +171,7 @@ public sealed class SettingsWindow : Window
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 590,
+            MaxHeight = 610,
             Content = form
         };
 
@@ -211,6 +227,10 @@ public sealed class SettingsWindow : Window
             WorkspaceCount = int.TryParse(_countCombo.SelectedItem?.ToString(), out var c) ? c : 4,
             WrapAround = _wrapAroundCheck.IsChecked ?? true,
             ShowOsd = _showOsdCheck.IsChecked ?? true,
+            ShowPersistentBar = _showBarCheck.IsChecked ?? false,
+            PersistentBarPosition = Enum.TryParse<BarPosition>(_barPosCombo.SelectedItem?.ToString(), out var bp) ? bp : BarPosition.Bottom,
+            AnimationStyle = Enum.TryParse<SwitchAnimationStyle>(_animStyleCombo.SelectedItem?.ToString(), out var anim) ? anim : SwitchAnimationStyle.Slide,
+            AnimationDurationMs = int.TryParse(_animDurationCombo.Text.Trim(), out var dur) ? dur : 180,
             StartWithWindows = _startupCheck.IsChecked ?? false,
             DisabledMonitors = disabledMonitors,
             Keybinds = new KeybindConfig
@@ -256,6 +276,10 @@ public sealed class SettingsWindow : Window
         _countCombo.SelectedItem = def.WorkspaceCount.ToString();
         _wrapAroundCheck.IsChecked = def.WrapAround;
         _showOsdCheck.IsChecked = def.ShowOsd;
+        _showBarCheck.IsChecked = def.ShowPersistentBar;
+        _barPosCombo.SelectedItem = def.PersistentBarPosition.ToString();
+        _animStyleCombo.SelectedItem = def.AnimationStyle.ToString();
+        _animDurationCombo.Text = def.AnimationDurationMs.ToString();
         _startupCheck.IsChecked = def.StartWithWindows;
         foreach (var check in _monitorChecks.Values)
             check.IsChecked = true;
