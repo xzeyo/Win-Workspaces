@@ -30,6 +30,9 @@ public sealed class AppConfig
 
         if (string.IsNullOrWhiteSpace(Keybinds.SwitchModifier)) Keybinds.SwitchModifier = "Alt";
         if (string.IsNullOrWhiteSpace(Keybinds.MoveModifier)) Keybinds.MoveModifier = "Alt+Shift";
+        if (string.IsNullOrWhiteSpace(Keybinds.SwapModifier)) Keybinds.SwapModifier = "Ctrl+Alt";
+        if (string.IsNullOrWhiteSpace(Keybinds.SwapNextWorkspace)) Keybinds.SwapNextWorkspace = "Alt+Shift+Right";
+        if (string.IsNullOrWhiteSpace(Keybinds.SwapPrevWorkspace)) Keybinds.SwapPrevWorkspace = "Alt+Shift+Left";
         if (string.IsNullOrWhiteSpace(Keybinds.NextWorkspace)) Keybinds.NextWorkspace = "Ctrl+Alt+Right";
         if (string.IsNullOrWhiteSpace(Keybinds.PrevWorkspace)) Keybinds.PrevWorkspace = "Ctrl+Alt+Left";
         if (string.IsNullOrWhiteSpace(Keybinds.MoveToNextMonitor)) Keybinds.MoveToNextMonitor = "Ctrl+Alt+Shift+Right";
@@ -48,6 +51,9 @@ public sealed class KeybindConfig
 {
     public string SwitchModifier { get; set; } = "Alt";
     public string MoveModifier { get; set; } = "Alt+Shift";
+    public string SwapModifier { get; set; } = "Ctrl+Alt";
+    public string SwapNextWorkspace { get; set; } = "Alt+Shift+Right";
+    public string SwapPrevWorkspace { get; set; } = "Alt+Shift+Left";
     public string NextWorkspace { get; set; } = "Ctrl+Alt+Right";
     public string PrevWorkspace { get; set; } = "Ctrl+Alt+Left";
     public string MoveToNextMonitor { get; set; } = "Ctrl+Alt+Shift+Right";

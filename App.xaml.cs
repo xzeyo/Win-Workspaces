@@ -224,8 +224,26 @@ public partial class App : System.Windows.Application
             warnings.Add($"Invalid move modifier '{cfg.Keybinds.MoveModifier}'");
         }
 
+
+        if (HotkeyParser.TryParseModifiers(cfg.Keybinds.SwapModifier, out uint swapMod))
+        {
+            for (int i = 1; i <= cfg.WorkspaceCount; i++)
+            {
+                int ws = i;
+                uint vk = (uint)(0x30 + i);
+                if (!_hotkeys.Register(swapMod, vk, () => _engine.SwapWithWorkspace(ws)))
+                    warnings.Add($"{cfg.Keybinds.SwapModifier}+{i} unavailable");
+            }
+        }
+        else
+        {
+            warnings.Add($"Invalid swap modifier '{cfg.Keybinds.SwapModifier}'");
+        }
+
         RegisterSingle(cfg.Keybinds.NextWorkspace, "next workspace", () => _engine.SwitchRelativeWorkspace(1), warnings);
         RegisterSingle(cfg.Keybinds.PrevWorkspace, "previous workspace", () => _engine.SwitchRelativeWorkspace(-1), warnings);
+        RegisterSingle(cfg.Keybinds.SwapNextWorkspace, "swap next workspace", () => _engine.SwapWithAdjacentWorkspace(1), warnings);
+        RegisterSingle(cfg.Keybinds.SwapPrevWorkspace, "swap prev workspace", () => _engine.SwapWithAdjacentWorkspace(-1), warnings);
         RegisterSingle(cfg.Keybinds.MoveToNextMonitor, "next monitor", () => _engine.MoveActiveWindowToAdjacentMonitor(1), warnings);
         RegisterSingle(cfg.Keybinds.MoveToPrevMonitor, "previous monitor", () => _engine.MoveActiveWindowToAdjacentMonitor(-1), warnings);
         RegisterSingle(cfg.Keybinds.TogglePin, "toggle pin", TogglePin, warnings);
@@ -286,7 +304,16 @@ public partial class App : System.Windows.Application
             if (data is null)
                 return;
 
-            _overviewWindow = new WorkspaceOverviewWindow(data, CurrentTheme, ws => _engine.SwitchWorkspaceOnMonitor(monitorHandle, ws));
+            _overviewWindow = new WorkspaceOverviewWindow(
+                data,
+                CurrentTheme,
+                ws => _engine.SwitchWorkspaceOnMonitor(monitorHandle, ws),
+                targetWs =>
+                {
+                    int activeWs = _engine.GetActiveWorkspace(monitorHandle);
+                    _engine.SwapWorkspacesOnMonitor(monitorHandle, activeWs, targetWs, followActive: true);
+                    return _engine.GetOverviewForMonitor(monitorHandle);
+                });
             _overviewWindow.Closed += (_, _) => _overviewWindow = null;
             _overviewWindow.Show();
         });

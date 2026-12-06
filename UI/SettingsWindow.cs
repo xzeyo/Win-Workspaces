@@ -46,6 +46,9 @@ public sealed class SettingsWindow : Window
 
     private readonly ComboBox _switchModCombo;
     private readonly ComboBox _moveModCombo;
+    private readonly ComboBox _swapModCombo;
+    private readonly TextBox _swapNextWsBox;
+    private readonly TextBox _swapPrevWsBox;
     private readonly TextBox _nextWsBox;
     private readonly TextBox _prevWsBox;
     private readonly TextBox _nextMonBox;
@@ -133,6 +136,9 @@ public sealed class SettingsWindow : Window
 
         _switchModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.SwitchModifier, editable: true);
         _moveModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.MoveModifier, editable: true);
+        _swapModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.SwapModifier, editable: true);
+        _swapNextWsBox = CreateHotkeyBox(cfg.Keybinds.SwapNextWorkspace);
+        _swapPrevWsBox = CreateHotkeyBox(cfg.Keybinds.SwapPrevWorkspace);
 
         _nextWsBox = CreateHotkeyBox(cfg.Keybinds.NextWorkspace);
         _prevWsBox = CreateHotkeyBox(cfg.Keybinds.PrevWorkspace);
@@ -230,7 +236,7 @@ public sealed class SettingsWindow : Window
         foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _saveSessionCheck, _showOsdCheck, _showBarCheck }.Concat(_monitorChecks.Values))
             chk.Foreground = primaryBrush;
 
-        foreach (var box in new[] { _nextWsBox, _prevWsBox, _nextMonBox, _prevMonBox, _togglePinBox, _overviewBox, _toggleModeBox, _restoreAllBox, _pinnedProcsBox, _ignoredProcsBox })
+        foreach (var box in new[] { _nextWsBox, _prevWsBox, _swapNextWsBox, _swapPrevWsBox, _nextMonBox, _prevMonBox, _togglePinBox, _overviewBox, _toggleModeBox, _restoreAllBox, _pinnedProcsBox, _ignoredProcsBox })
         {
             box.Background = ctrlBg;
             box.Foreground = primaryBrush;
@@ -284,6 +290,9 @@ public sealed class SettingsWindow : Window
         form.Children.Add(CreateSectionCard("Keybinds (Click box and press combo)",
             CreateRow("Switch Workspace (+ 1..N)", _switchModCombo),
             CreateRow("Move Window (+ 1..N)", _moveModCombo),
+            CreateRow("Swap Workspace (+ 1..N)", _swapModCombo),
+            CreateRow("Swap with Next Workspace", _swapNextWsBox),
+            CreateRow("Swap with Prev Workspace", _swapPrevWsBox),
             CreateRow("Next Workspace", _nextWsBox),
             CreateRow("Previous Workspace", _prevWsBox),
             CreateRow("Move Window to Next Monitor", _nextMonBox),
@@ -405,6 +414,9 @@ public sealed class SettingsWindow : Window
             {
                 SwitchModifier = _switchModCombo.Text.Trim(),
                 MoveModifier = _moveModCombo.Text.Trim(),
+                SwapModifier = _swapModCombo.Text.Trim(),
+                SwapNextWorkspace = _swapNextWsBox.Text.Trim(),
+                SwapPrevWorkspace = _swapPrevWsBox.Text.Trim(),
                 NextWorkspace = _nextWsBox.Text.Trim(),
                 PrevWorkspace = _prevWsBox.Text.Trim(),
                 MoveToNextMonitor = _nextMonBox.Text.Trim(),
@@ -462,6 +474,9 @@ public sealed class SettingsWindow : Window
             check.IsChecked = true;
         _switchModCombo.Text = def.Keybinds.SwitchModifier;
         _moveModCombo.Text = def.Keybinds.MoveModifier;
+        _swapModCombo.Text = def.Keybinds.SwapModifier;
+        _swapNextWsBox.Text = def.Keybinds.SwapNextWorkspace;
+        _swapPrevWsBox.Text = def.Keybinds.SwapPrevWorkspace;
         _nextWsBox.Text = def.Keybinds.NextWorkspace;
         _prevWsBox.Text = def.Keybinds.PrevWorkspace;
         _nextMonBox.Text = def.Keybinds.MoveToNextMonitor;

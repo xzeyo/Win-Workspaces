@@ -11,11 +11,15 @@ namespace Workspaces.UI;
 public sealed class WorkspaceOverviewWindow : Window
 {
     private readonly Action<int> _onSelectWorkspace;
+    private readonly Func<int, WorkspaceOverviewData?>? _onSwapWithActive;
     private readonly ThemePalette _theme;
+    private readonly double _availW;
+    private readonly double _availH;
 
-    public WorkspaceOverviewWindow(WorkspaceOverviewData data, ThemePalette theme, Action<int> onSelectWorkspace)
+    public WorkspaceOverviewWindow(WorkspaceOverviewData data, ThemePalette theme, Action<int> onSelectWorkspace, Func<int, WorkspaceOverviewData?>? onSwapWithActive = null)
     {
         _onSelectWorkspace = onSelectWorkspace;
+        _onSwapWithActive = onSwapWithActive;
         _theme = theme;
 
         WindowStyle = WindowStyle.None;
@@ -29,6 +33,8 @@ public sealed class WorkspaceOverviewWindow : Window
         double scale = data.Monitor.DpiScale > 0 ? data.Monitor.DpiScale : 1.0;
         double availW = data.Monitor.WorkArea.Width / scale;
         double availH = data.Monitor.WorkArea.Height / scale;
+        _availW = availW;
+        _availH = availH;
 
         MaxWidth = availW * 0.92;
         MaxHeight = availH * 0.88;
@@ -95,7 +101,7 @@ public sealed class WorkspaceOverviewWindow : Window
 
         var header = new TextBlock
         {
-            Text = $"Workspaces  •  {(data.Mode == WorkspaceMode.Global ? "Global" : "Independent")}  (Click to switch, Esc to close)",
+            Text = $"Workspaces  •  {(data.Mode == WorkspaceMode.Global ? "Global" : "Independent")}  (Click: switch  •  Right-click: swap with active  •  Esc: close)",
             Foreground = ThemePalette.Brush(_theme.TextSecondary),
             FontSize = isPortrait ? 12 : 13,
             FontWeight = FontWeights.SemiBold,
@@ -246,6 +252,17 @@ public sealed class WorkspaceOverviewWindow : Window
             {
                 Close();
                 _onSelectWorkspace(wsIndex);
+            };
+
+            card.MouseRightButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                if (isActive || _onSwapWithActive is null)
+                    return;
+
+                var updated = _onSwapWithActive(wsIndex);
+                if (updated is not null)
+                    Content = BuildLayout(updated, _availW, _availH);
             };
 
             grid.Children.Add(card);

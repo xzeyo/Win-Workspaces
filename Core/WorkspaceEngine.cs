@@ -247,6 +247,155 @@ public sealed class WorkspaceEngine
         }
     }
 
+
+    public void SwapWithWorkspace(int targetWorkspace)
+    {
+        if (targetWorkspace < 1 || targetWorkspace > WorkspaceCount)
+            return;
+
+        SyncMonitors();
+        var activeMon = _monitors.GetActiveMonitor(TargetMode);
+        if (Mode == WorkspaceMode.Independent && IsMonitorDisabled(activeMon))
+            return;
+
+        int currentWs = GetActiveWorkspace(activeMon);
+        if (currentWs == targetWorkspace)
+            return;
+
+        SwapWorkspacesOnMonitor(activeMon, currentWs, targetWorkspace, followActive: true);
+    }
+
+    public void SwapWithAdjacentWorkspace(int delta)
+    {
+        SyncMonitors();
+        var activeMon = _monitors.GetActiveMonitor(TargetMode);
+        if (Mode == WorkspaceMode.Independent && IsMonitorDisabled(activeMon))
+            return;
+
+        int current = GetActiveWorkspace(activeMon);
+        int target = current + delta;
+
+        if (WrapAround)
+        {
+            if (target < 1) target = WorkspaceCount;
+            if (target > WorkspaceCount) target = 1;
+        }
+        else
+        {
+            target = Math.Clamp(target, 1, WorkspaceCount);
+        }
+
+        if (target == current)
+            return;
+
+        SwapWorkspacesOnMonitor(activeMon, current, target, followActive: true);
+    }
+
+    public void SwapWorkspacesOnMonitor(IntPtr targetMonitorHandle, int wsA, int wsB, bool followActive = true)
+    {
+        if (wsA < 1 || wsA > WorkspaceCount || wsB < 1 || wsB > WorkspaceCount || wsA == wsB)
+            return;
+
+        SyncMonitors();
+        CaptureVisibleWindows();
+        PruneClosedWindows();
+
+        if (Mode == WorkspaceMode.Global)
+        {
+            foreach (var mon in _monitors.Monitors)
+            {
+                if (_disabledMonitors.Contains(mon.DeviceName))
+                    continue;
+
+                SwapMonitorWorkspaces(mon, wsA, wsB, followActive, restoreFocus: mon.Handle == targetMonitorHandle);
+            }
+        }
+        else
+        {
+            if (IsMonitorDisabled(targetMonitorHandle))
+                return;
+
+            var monState = _monitors.GetMonitorByHandle(targetMonitorHandle);
+            if (monState is null)
+                return;
+
+            SwapMonitorWorkspaces(monState, wsA, wsB, followActive, restoreFocus: true);
+        }
+    }
+
+    private void SwapMonitorWorkspaces(MonitorState monState, int wsA, int wsB, bool followActive, bool restoreFocus)
+    {
+        var monitor = monState.Handle;
+        _activeWorkspacePerMonitor.TryAdd(monitor, 1);
+        int currentActive = _activeWorkspacePerMonitor[monitor];
+
+        // Save current focus before mutating
+        var fg = NativeMethods.GetForegroundWindow();
+        if (fg != IntPtr.Zero && _windowMap.TryGetValue(fg, out var fgState)
+            && fgState.Monitor == monitor && fgState.Workspace == currentActive)
+        {
+            _lastFocusedPerWorkspace[(monitor, currentActive)] = fg;
+        }
+
+        // Swap workspace assignments for all non-pinned windows on this monitor
+        foreach (var (hwnd, state) in _windowMap.ToList())
+        {
+            if (state.Monitor != monitor || IsPinned(hwnd))
+                continue;
+
+            if (state.Workspace == wsA)
+                _windowMap[hwnd] = (monitor, wsB);
+            else if (state.Workspace == wsB)
+                _windowMap[hwnd] = (monitor, wsA);
+        }
+
+        // Swap remembered focus handles
+        bool hasA = _lastFocusedPerWorkspace.TryGetValue((monitor, wsA), out var focusA);
+        bool hasB = _lastFocusedPerWorkspace.TryGetValue((monitor, wsB), out var focusB);
+        if (hasB) _lastFocusedPerWorkspace[(monitor, wsA)] = focusB;
+        else _lastFocusedPerWorkspace.Remove((monitor, wsA));
+
+        if (hasA) _lastFocusedPerWorkspace[(monitor, wsB)] = focusA;
+        else _lastFocusedPerWorkspace.Remove((monitor, wsB));
+
+        if (followActive)
+        {
+            if (currentActive == wsA)
+                _activeWorkspacePerMonitor[monitor] = wsB;
+            else if (currentActive == wsB)
+                _activeWorkspacePerMonitor[monitor] = wsA;
+        }
+        else
+        {
+            // Keep the active workspace index fixed and swap visible windows on screen
+            int activeNow = _activeWorkspacePerMonitor[monitor];
+            foreach (var (hwnd, state) in _windowMap)
+            {
+                if (state.Monitor != monitor || IsPinned(hwnd))
+                    continue;
+
+                if (state.Workspace == activeNow)
+                {
+                    if (_hiddenWindows.Remove(hwnd))
+                        NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+                }
+                else
+                {
+                    if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+                        _lastKnownRects[hwnd] = rect;
+
+                    if (_hiddenWindows.Add(hwnd))
+                        NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+                }
+            }
+
+            if (restoreFocus)
+                RestoreFocusForWorkspace(monitor, activeNow);
+        }
+
+        WorkspaceSwitched?.Invoke(monState, _activeWorkspacePerMonitor[monitor], WorkspaceCount, Mode);
+    }
+
     public void MoveActiveWindowToWorkspace(int targetWorkspace)
     {
         if (targetWorkspace < 1 || targetWorkspace > WorkspaceCount)
