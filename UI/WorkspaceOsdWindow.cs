@@ -10,6 +10,7 @@ namespace Workspaces.UI;
 
 public sealed class WorkspaceOsdWindow : Window
 {
+    private readonly Border _outerBorder;
     private readonly StackPanel _pillsPanel;
     private readonly TextBlock _modeLabel;
     private readonly DispatcherTimer _hideTimer;
@@ -33,8 +34,7 @@ public sealed class WorkspaceOsdWindow : Window
 
         _modeLabel = new TextBlock
         {
-            Foreground = new SolidColorBrush(Color.FromRgb(170, 178, 192)),
-            FontSize = 11,
+            FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 6, 0, 0)
@@ -44,15 +44,15 @@ public sealed class WorkspaceOsdWindow : Window
         container.Children.Add(_pillsPanel);
         container.Children.Add(_modeLabel);
 
-        Content = new Border
+        _outerBorder = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(228, 22, 25, 32)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14, 10, 14, 10),
             Child = container
         };
+
+        Content = _outerBorder;
 
         _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(950) };
         _hideTimer.Tick += (_, _) =>
@@ -66,28 +66,46 @@ public sealed class WorkspaceOsdWindow : Window
         SourceInitialized += (_, _) => MakeClickThrough();
     }
 
-    public void ShowIndicator(MonitorState monitor, int activeWorkspace, int totalWorkspaces, WorkspaceMode mode)
+    public void ShowIndicator(
+        MonitorState monitor,
+        int activeWorkspace,
+        int totalWorkspaces,
+        WorkspaceMode mode,
+        OsdPosition position,
+        OsdOrientation orientation,
+        ThemePalette theme)
     {
         _hideTimer.Stop();
         BeginAnimation(OpacityProperty, null);
 
+        bool isVertical = orientation switch
+        {
+            OsdOrientation.Vertical => true,
+            OsdOrientation.Horizontal => false,
+            _ => position is OsdPosition.Left or OsdPosition.Right
+        };
+
+        _outerBorder.Background = ThemePalette.Brush(theme.SurfaceBg);
+        _outerBorder.BorderBrush = ThemePalette.Brush(theme.SurfaceBorder);
+        _outerBorder.Padding = isVertical ? new Thickness(10, 12, 10, 12) : new Thickness(14, 10, 14, 10);
+
+        _pillsPanel.Orientation = isVertical ? Orientation.Vertical : Orientation.Horizontal;
         _pillsPanel.Children.Clear();
+
         for (int i = 1; i <= totalWorkspaces; i++)
         {
             bool isActive = i == activeWorkspace;
             var pill = new Border
             {
-                Width = isActive ? 36 : 28,
-                Height = 28,
-                Margin = new Thickness(4, 0, 4, 0),
+                Width = isVertical ? 30 : (isActive ? 36 : 28),
+                Height = isVertical ? (isActive ? 34 : 26) : 28,
+                Margin = isVertical ? new Thickness(0, 3, 0, 3) : new Thickness(4, 0, 4, 0),
                 CornerRadius = new CornerRadius(8),
-                Background = isActive
-                    ? new SolidColorBrush(Color.FromRgb(79, 140, 255))
-                    : new SolidColorBrush(Color.FromArgb(45, 255, 255, 255)),
+                Background = ThemePalette.Brush(isActive ? theme.Accent : theme.PillInactive),
                 Child = new TextBlock
                 {
                     Text = i.ToString(),
-                    Foreground = Brushes.White,
+                    Foreground = ThemePalette.Brush(isActive ? theme.AccentText : theme.TextPrimary),
                     FontSize = 13,
                     FontWeight = isActive ? FontWeights.Bold : FontWeights.Normal,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -97,7 +115,10 @@ public sealed class WorkspaceOsdWindow : Window
             _pillsPanel.Children.Add(pill);
         }
 
-        _modeLabel.Text = mode == WorkspaceMode.Global ? "GLOBAL WORKSPACE" : "INDEPENDENT";
+        _modeLabel.Foreground = ThemePalette.Brush(theme.TextSecondary);
+        _modeLabel.Text = isVertical
+            ? (mode == WorkspaceMode.Global ? "GLB" : "IND")
+            : (mode == WorkspaceMode.Global ? "GLOBAL WORKSPACE" : "INDEPENDENT");
 
         Opacity = 1;
         Show();
@@ -105,11 +126,35 @@ public sealed class WorkspaceOsdWindow : Window
 
         double scale = monitor.DpiScale > 0 ? monitor.DpiScale : 1.0;
         double monLeft = monitor.WorkArea.Left / scale;
+        double monTop = monitor.WorkArea.Top / scale;
         double monWidth = monitor.WorkArea.Width / scale;
+        double monHeight = monitor.WorkArea.Height / scale;
+        double monRight = monitor.WorkArea.Right / scale;
         double monBottom = monitor.WorkArea.Bottom / scale;
 
-        Left = monLeft + (monWidth - ActualWidth) / 2.0;
-        Top = monBottom - ActualHeight - 56;
+        switch (position)
+        {
+            case OsdPosition.Top:
+                Left = monLeft + (monWidth - ActualWidth) / 2.0;
+                Top = monTop + 48;
+                break;
+            case OsdPosition.Left:
+                Left = monLeft + 28;
+                Top = monTop + (monHeight - ActualHeight) / 2.0;
+                break;
+            case OsdPosition.Right:
+                Left = monRight - ActualWidth - 28;
+                Top = monTop + (monHeight - ActualHeight) / 2.0;
+                break;
+            case OsdPosition.Center:
+                Left = monLeft + (monWidth - ActualWidth) / 2.0;
+                Top = monTop + (monHeight - ActualHeight) / 2.0;
+                break;
+            default: // Bottom
+                Left = monLeft + (monWidth - ActualWidth) / 2.0;
+                Top = monBottom - ActualHeight - 56;
+                break;
+        }
 
         _hideTimer.Start();
     }

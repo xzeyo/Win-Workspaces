@@ -27,6 +27,34 @@ public enum BarPosition
     Top
 }
 
+public enum OsdPosition
+{
+    Bottom,
+    Top,
+    Left,
+    Right,
+    Center
+}
+
+public enum OsdOrientation
+{
+    Auto,
+    Horizontal,
+    Vertical
+}
+
+public enum AppTheme
+{
+    Midnight,
+    CatppuccinMocha,
+    Nord,
+    Dracula,
+    GruvboxDark,
+    TokyoNight,
+    Monochrome,
+    Light
+}
+
 public sealed record MonitorState(
     IntPtr Handle,
     string DeviceName,

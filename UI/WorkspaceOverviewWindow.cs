@@ -10,10 +10,12 @@ namespace Workspaces.UI;
 public sealed class WorkspaceOverviewWindow : Window
 {
     private readonly Action<int> _onSelectWorkspace;
+    private readonly ThemePalette _theme;
 
-    public WorkspaceOverviewWindow(WorkspaceOverviewData data, Action<int> onSelectWorkspace)
+    public WorkspaceOverviewWindow(WorkspaceOverviewData data, ThemePalette theme, Action<int> onSelectWorkspace)
     {
         _onSelectWorkspace = onSelectWorkspace;
+        _theme = theme;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -93,7 +95,7 @@ public sealed class WorkspaceOverviewWindow : Window
         var header = new TextBlock
         {
             Text = $"Workspaces  •  {(data.Mode == WorkspaceMode.Global ? "Global" : "Independent")}  (Click to switch, Esc to close)",
-            Foreground = new SolidColorBrush(Color.FromRgb(210, 218, 232)),
+            Foreground = ThemePalette.Brush(_theme.TextSecondary),
             FontSize = isPortrait ? 12 : 13,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
@@ -119,7 +121,7 @@ public sealed class WorkspaceOverviewWindow : Window
             {
                 Width = previewW,
                 Height = previewH,
-                Background = new SolidColorBrush(Color.FromRgb(28, 32, 42)),
+                Background = ThemePalette.Brush(_theme.CanvasBg),
                 ClipToBounds = true
             };
 
@@ -159,9 +161,7 @@ public sealed class WorkspaceOverviewWindow : Window
                     winContent.Children.Add(new TextBlock
                     {
                         Text = win.IsPinned ? $"[PIN] {win.Title}" : win.Title,
-                        Foreground = win.IsPinned
-                            ? new SolidColorBrush(Color.FromRgb(255, 224, 130))
-                            : new SolidColorBrush(Color.FromRgb(220, 226, 238)),
+                        Foreground = ThemePalette.Brush(win.IsPinned ? _theme.PinnedText : _theme.TextPrimary),
                         FontSize = 9,
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         MaxWidth = Math.Max(16, w - 8),
@@ -175,12 +175,8 @@ public sealed class WorkspaceOverviewWindow : Window
                     Width = w,
                     Height = h,
                     CornerRadius = new CornerRadius(4),
-                    Background = win.IsPinned
-                        ? new SolidColorBrush(Color.FromArgb(205, 76, 66, 38))
-                        : new SolidColorBrush(Color.FromArgb(200, 52, 62, 82)),
-                    BorderBrush = win.IsPinned
-                        ? new SolidColorBrush(Color.FromArgb(220, 255, 200, 80))
-                        : new SolidColorBrush(Color.FromArgb(160, 120, 165, 255)),
+                    Background = ThemePalette.Brush(win.IsPinned ? _theme.PinnedBg : _theme.WindowBoxBg),
+                    BorderBrush = ThemePalette.Brush(win.IsPinned ? _theme.PinnedBorder : _theme.WindowBoxBorder),
                     BorderThickness = new Thickness(1),
                     ToolTip = win.IsPinned ? $"{win.Title} (Pinned)" : win.Title,
                     Child = winContent
@@ -196,7 +192,7 @@ public sealed class WorkspaceOverviewWindow : Window
                 var emptyLabel = new TextBlock
                 {
                     Text = "Empty",
-                    Foreground = new SolidColorBrush(Color.FromRgb(105, 114, 130)),
+                    Foreground = ThemePalette.Brush(_theme.TextMuted),
                     FontSize = 11
                 };
                 Canvas.SetLeft(emptyLabel, Math.Max(4, (previewW - 36) / 2));
@@ -208,7 +204,7 @@ public sealed class WorkspaceOverviewWindow : Window
             cardBody.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(6),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(60, 255, 255, 255)),
+                BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
                 BorderThickness = new Thickness(1),
                 Child = canvas
             });
@@ -216,7 +212,7 @@ public sealed class WorkspaceOverviewWindow : Window
             cardBody.Children.Add(new TextBlock
             {
                 Text = $"Workspace {ws}  ({windows.Count})",
-                Foreground = isActive ? new SolidColorBrush(Color.FromRgb(115, 168, 255)) : Brushes.White,
+                Foreground = ThemePalette.Brush(isActive ? _theme.Accent : _theme.TextPrimary),
                 FontSize = 12,
                 FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -229,12 +225,8 @@ public sealed class WorkspaceOverviewWindow : Window
                 Padding = new Thickness(9),
                 CornerRadius = new CornerRadius(10),
                 Cursor = Cursors.Hand,
-                Background = isActive
-                    ? new SolidColorBrush(Color.FromArgb(230, 34, 46, 70))
-                    : new SolidColorBrush(Color.FromArgb(215, 22, 25, 32)),
-                BorderBrush = isActive
-                    ? new SolidColorBrush(Color.FromRgb(79, 140, 255))
-                    : new SolidColorBrush(Color.FromArgb(65, 255, 255, 255)),
+                Background = ThemePalette.Brush(isActive ? _theme.ActiveCardBg : _theme.CardBg),
+                BorderBrush = ThemePalette.Brush(isActive ? _theme.Accent : _theme.SurfaceBorder),
                 BorderThickness = new Thickness(isActive ? 2 : 1),
                 Child = cardBody
             };
@@ -258,8 +250,8 @@ public sealed class WorkspaceOverviewWindow : Window
 
         return new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(238, 15, 18, 24)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+            Background = ThemePalette.Brush(_theme.SurfaceBg),
+            BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(16),

@@ -6,7 +6,10 @@ public sealed class AppConfig
     public MonitorTargetMode TargetMode { get; set; } = MonitorTargetMode.Cursor;
     public int WorkspaceCount { get; set; } = 4;
     public bool WrapAround { get; set; } = true;
+    public AppTheme Theme { get; set; } = AppTheme.Midnight;
     public bool ShowOsd { get; set; } = true;
+    public OsdPosition OsdPosition { get; set; } = OsdPosition.Bottom;
+    public OsdOrientation OsdOrientation { get; set; } = OsdOrientation.Auto;
     public bool ShowPersistentBar { get; set; } = false;
     public BarPosition PersistentBarPosition { get; set; } = BarPosition.Bottom;
     public SwitchAnimationStyle AnimationStyle { get; set; } = SwitchAnimationStyle.Slide;

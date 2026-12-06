@@ -22,6 +22,8 @@ public partial class App : System.Windows.Application
     private WorkspaceOverviewWindow? _overviewWindow;
     private SettingsWindow? _settingsWindow;
 
+    private ThemePalette CurrentTheme => ThemeManager.GetPalette(_config.Current.Theme);
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -81,6 +83,7 @@ public partial class App : System.Windows.Application
         }
 
         _monitors.Refresh();
+        var theme = CurrentTheme;
         var enabledMonitors = _monitors.Monitors
             .Where(m => !_engine.IsMonitorDisabled(m.Handle))
             .ToDictionary(m => m.Handle, m => m);
@@ -96,7 +99,7 @@ public partial class App : System.Windows.Application
             int activeWs = _engine.GetActiveWorkspace(handle);
             if (_barsByMonitor.TryGetValue(handle, out var bar))
             {
-                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition);
+                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, theme);
             }
             else
             {
@@ -105,6 +108,7 @@ public partial class App : System.Windows.Application
                     activeWs,
                     _config.Current.WorkspaceCount,
                     _config.Current.PersistentBarPosition,
+                    theme,
                     (monHandle, ws) => _engine.SwitchWorkspaceOnMonitor(monHandle, ws),
                     monHandle => ToggleOverviewForMonitor(monHandle),
                     OpenSettings);
@@ -135,6 +139,8 @@ public partial class App : System.Windows.Application
     {
         Dispatcher.Invoke(() =>
         {
+            var theme = CurrentTheme;
+
             if (_pendingTransitions.Remove(monitor.Handle, out var pending))
             {
                 pending.Overlay.PlayAndClose(
@@ -144,7 +150,7 @@ public partial class App : System.Windows.Application
             }
 
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
-                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition);
+                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, theme);
 
             if (_config.Current.ShowOsd)
             {
@@ -153,7 +159,14 @@ public partial class App : System.Windows.Application
                     osd = new WorkspaceOsdWindow();
                     _osdByMonitor[monitor.Handle] = osd;
                 }
-                osd.ShowIndicator(monitor, activeWs, totalWs, mode);
+                osd.ShowIndicator(
+                    monitor,
+                    activeWs,
+                    totalWs,
+                    mode,
+                    _config.Current.OsdPosition,
+                    _config.Current.OsdOrientation,
+                    theme);
             }
         });
     }
@@ -249,7 +262,7 @@ public partial class App : System.Windows.Application
             if (data is null)
                 return;
 
-            _overviewWindow = new WorkspaceOverviewWindow(data, ws => _engine.SwitchWorkspaceOnMonitor(monitorHandle, ws));
+            _overviewWindow = new WorkspaceOverviewWindow(data, CurrentTheme, ws => _engine.SwitchWorkspaceOnMonitor(monitorHandle, ws));
             _overviewWindow.Closed += (_, _) => _overviewWindow = null;
             _overviewWindow.Show();
         });

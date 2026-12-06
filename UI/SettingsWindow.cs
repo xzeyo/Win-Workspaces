@@ -12,6 +12,7 @@ public sealed class SettingsWindow : Window
     private readonly ConfigManager _configManager;
     private readonly MonitorManager _monitors;
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
+    private ThemePalette _theme;
 
     private readonly ComboBox _modeCombo;
     private readonly ComboBox _targetCombo;
@@ -19,9 +20,12 @@ public sealed class SettingsWindow : Window
     private readonly CheckBox _wrapAroundCheck;
     private readonly CheckBox _startupCheck;
 
+    private readonly ComboBox _themeCombo;
     private readonly ComboBox _animStyleCombo;
     private readonly ComboBox _animDurationCombo;
     private readonly CheckBox _showOsdCheck;
+    private readonly ComboBox _osdPosCombo;
+    private readonly ComboBox _osdOrientCombo;
     private readonly CheckBox _showBarCheck;
     private readonly ComboBox _barPosCombo;
 
@@ -57,17 +61,16 @@ public sealed class SettingsWindow : Window
         _monitors = monitors;
         _onSaveAndApply = onSaveAndApply;
 
+        _monitors.Refresh();
+        var cfg = configManager.Current;
+        _theme = ThemeManager.GetPalette(cfg.Theme);
+
         Title = "Workspaces Settings";
-        Width = 500;
-        MaxHeight = 740;
+        Width = 510;
+        MaxHeight = 760;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(18, 21, 28));
-        Foreground = Brushes.White;
-
-        _monitors.Refresh();
-        var cfg = configManager.Current;
 
         _modeCombo = CreateCombo(["Independent", "Global"], cfg.Mode.ToString());
         _targetCombo = CreateCombo(["Cursor", "FocusedWindow"], cfg.TargetMode.ToString());
@@ -76,9 +79,12 @@ public sealed class SettingsWindow : Window
         _wrapAroundCheck = CreateCheck("Wrap around when cycling Next / Previous workspace", cfg.WrapAround);
         _startupCheck = CreateCheck("Start automatically with Windows", StartupManager.IsEnabled() || cfg.StartWithWindows);
 
+        _themeCombo = CreateCombo(Enum.GetNames<AppTheme>(), cfg.Theme.ToString());
         _animStyleCombo = CreateCombo(["None", "Fade", "Slide"], cfg.AnimationStyle.ToString());
         _animDurationCombo = CreateCombo(["100", "140", "180", "240", "320"], cfg.AnimationDurationMs.ToString(), editable: true);
         _showOsdCheck = CreateCheck("Show fade-out workspace indicator (OSD) on switch", cfg.ShowOsd);
+        _osdPosCombo = CreateCombo(Enum.GetNames<OsdPosition>(), cfg.OsdPosition.ToString());
+        _osdOrientCombo = CreateCombo(Enum.GetNames<OsdOrientation>(), cfg.OsdOrientation.ToString());
         _showBarCheck = CreateCheck("Show persistent clickable workspace bar per monitor", cfg.ShowPersistentBar);
         _barPosCombo = CreateCombo(["Bottom", "Top"], cfg.PersistentBarPosition.ToString());
 
@@ -109,11 +115,33 @@ public sealed class SettingsWindow : Window
 
         _statusText = new TextBlock
         {
-            Foreground = new SolidColorBrush(Color.FromRgb(130, 195, 255)),
             FontSize = 11.5,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 0)
         };
+
+        RebuildThemedContent();
+    }
+
+    private void RebuildThemedContent()
+    {
+        Background = ThemePalette.Brush(_theme.WindowBg);
+        Foreground = ThemePalette.Brush(_theme.TextPrimary);
+
+        var primaryBrush = ThemePalette.Brush(_theme.TextPrimary);
+        var ctrlBg = ThemePalette.Brush(_theme.ControlBg);
+        var ctrlBorder = ThemePalette.Brush(_theme.ControlBorder);
+
+        foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _showOsdCheck, _showBarCheck }.Concat(_monitorChecks.Values))
+            chk.Foreground = primaryBrush;
+
+        foreach (var box in new[] { _nextWsBox, _prevWsBox, _nextMonBox, _prevMonBox, _togglePinBox, _overviewBox, _toggleModeBox, _restoreAllBox, _pinnedProcsBox, _ignoredProcsBox })
+        {
+            box.Background = ctrlBg;
+            box.Foreground = primaryBrush;
+            box.CaretBrush = primaryBrush;
+            box.BorderBrush = ctrlBorder;
+        }
 
         Content = BuildLayout();
     }
@@ -127,7 +155,7 @@ public sealed class SettingsWindow : Window
             Text = "Workspaces Settings",
             FontSize = 18,
             FontWeight = FontWeights.Bold,
-            Foreground = Brushes.White,
+            Foreground = ThemePalette.Brush(_theme.TextPrimary),
             Margin = new Thickness(0, 0, 0, 12)
         });
 
@@ -138,10 +166,13 @@ public sealed class SettingsWindow : Window
         form.Children.Add(_wrapAroundCheck);
         form.Children.Add(_startupCheck);
 
-        form.Children.Add(CreateSectionHeader("Visuals & Animations"));
+        form.Children.Add(CreateSectionHeader("Themes, OSD & Animations"));
+        form.Children.Add(CreateRow("Color Theme", _themeCombo));
         form.Children.Add(CreateRow("Switch Animation", _animStyleCombo));
         form.Children.Add(CreateRow("Animation Duration (ms)", _animDurationCombo));
         form.Children.Add(_showOsdCheck);
+        form.Children.Add(CreateRow("OSD Position", _osdPosCombo));
+        form.Children.Add(CreateRow("OSD Orientation", _osdOrientCombo));
         form.Children.Add(_showBarCheck);
         form.Children.Add(CreateRow("Persistent Bar Position", _barPosCombo));
 
@@ -171,7 +202,7 @@ public sealed class SettingsWindow : Window
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 610,
+            MaxHeight = 620,
             Content = form
         };
 
@@ -220,13 +251,20 @@ public sealed class SettingsWindow : Window
             .Select(kv => kv.Key)
             .ToList();
 
+        var selectedTheme = Enum.TryParse<AppTheme>(_themeCombo.SelectedItem?.ToString(), out var th)
+            ? th
+            : AppTheme.Midnight;
+
         var updated = new AppConfig
         {
             Mode = Enum.TryParse<WorkspaceMode>(_modeCombo.SelectedItem?.ToString(), out var m) ? m : WorkspaceMode.Independent,
             TargetMode = Enum.TryParse<MonitorTargetMode>(_targetCombo.SelectedItem?.ToString(), out var t) ? t : MonitorTargetMode.Cursor,
             WorkspaceCount = int.TryParse(_countCombo.SelectedItem?.ToString(), out var c) ? c : 4,
             WrapAround = _wrapAroundCheck.IsChecked ?? true,
+            Theme = selectedTheme,
             ShowOsd = _showOsdCheck.IsChecked ?? true,
+            OsdPosition = Enum.TryParse<OsdPosition>(_osdPosCombo.SelectedItem?.ToString(), out var op) ? op : OsdPosition.Bottom,
+            OsdOrientation = Enum.TryParse<OsdOrientation>(_osdOrientCombo.SelectedItem?.ToString(), out var oo) ? oo : OsdOrientation.Auto,
             ShowPersistentBar = _showBarCheck.IsChecked ?? false,
             PersistentBarPosition = Enum.TryParse<BarPosition>(_barPosCombo.SelectedItem?.ToString(), out var bp) ? bp : BarPosition.Bottom,
             AnimationStyle = Enum.TryParse<SwitchAnimationStyle>(_animStyleCombo.SelectedItem?.ToString(), out var anim) ? anim : SwitchAnimationStyle.Slide,
@@ -256,14 +294,18 @@ public sealed class SettingsWindow : Window
         StartupManager.SetEnabled(updated.StartWithWindows);
 
         var warnings = _onSaveAndApply(updated);
+
+        _theme = ThemeManager.GetPalette(selectedTheme);
+        RebuildThemedContent();
+
         if (warnings.Count == 0)
         {
-            _statusText.Foreground = new SolidColorBrush(Color.FromRgb(110, 220, 145));
+            _statusText.Foreground = ThemePalette.Brush(_theme.Accent);
             _statusText.Text = "Saved and applied!";
         }
         else
         {
-            _statusText.Foreground = new SolidColorBrush(Color.FromRgb(255, 190, 95));
+            _statusText.Foreground = new SolidColorBrush(Color.FromRgb(235, 145, 50));
             _statusText.Text = "Saved with warnings: " + string.Join("; ", warnings);
         }
     }
@@ -275,7 +317,10 @@ public sealed class SettingsWindow : Window
         _targetCombo.SelectedItem = def.TargetMode.ToString();
         _countCombo.SelectedItem = def.WorkspaceCount.ToString();
         _wrapAroundCheck.IsChecked = def.WrapAround;
+        _themeCombo.SelectedItem = def.Theme.ToString();
         _showOsdCheck.IsChecked = def.ShowOsd;
+        _osdPosCombo.SelectedItem = def.OsdPosition.ToString();
+        _osdOrientCombo.SelectedItem = def.OsdOrientation.ToString();
         _showBarCheck.IsChecked = def.ShowPersistentBar;
         _barPosCombo.SelectedItem = def.PersistentBarPosition.ToString();
         _animStyleCombo.SelectedItem = def.AnimationStyle.ToString();
@@ -295,7 +340,7 @@ public sealed class SettingsWindow : Window
         _restoreAllBox.Text = def.Keybinds.RestoreAll;
         _pinnedProcsBox.Text = string.Empty;
         _ignoredProcsBox.Text = string.Empty;
-        _statusText.Foreground = new SolidColorBrush(Color.FromRgb(170, 180, 198));
+        _statusText.Foreground = ThemePalette.Brush(_theme.TextSecondary);
         _statusText.Text = "Defaults restored. Click Save & Apply to confirm.";
     }
 
@@ -308,30 +353,29 @@ public sealed class SettingsWindow : Window
     {
         Content = text,
         IsChecked = isChecked,
-        Foreground = Brushes.White,
         Margin = new Thickness(0, 4, 0, 6)
     };
 
-    private static TextBlock CreateSectionHeader(string text) => new()
+    private TextBlock CreateSectionHeader(string text) => new()
     {
         Text = text.ToUpperInvariant(),
         FontSize = 11,
         FontWeight = FontWeights.SemiBold,
-        Foreground = new SolidColorBrush(Color.FromRgb(135, 155, 185)),
+        Foreground = ThemePalette.Brush(_theme.Accent),
         Margin = new Thickness(0, 10, 0, 8)
     };
 
-    private static Grid CreateRow(string label, UIElement control)
+    private Grid CreateRow(string label, UIElement control)
     {
         var grid = new Grid { Margin = new Thickness(0, 0, 0, 7) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(195) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
 
         var lbl = new TextBlock
         {
             Text = label,
             VerticalAlignment = VerticalAlignment.Center,
-            Foreground = new SolidColorBrush(Color.FromRgb(225, 230, 240)),
+            Foreground = ThemePalette.Brush(_theme.TextPrimary),
             FontSize = 12.5
         };
         Grid.SetColumn(lbl, 0);
@@ -367,10 +411,6 @@ public sealed class SettingsWindow : Window
         Height = 27,
         VerticalContentAlignment = VerticalAlignment.Center,
         Padding = new Thickness(8, 0, 8, 0),
-        Background = new SolidColorBrush(Color.FromRgb(30, 35, 46)),
-        Foreground = Brushes.White,
-        CaretBrush = Brushes.White,
-        BorderBrush = new SolidColorBrush(Color.FromRgb(75, 90, 118)),
         ToolTip = tooltip
     };
 
@@ -383,9 +423,6 @@ public sealed class SettingsWindow : Window
             IsReadOnly = true,
             VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(8, 0, 8, 0),
-            Background = new SolidColorBrush(Color.FromRgb(30, 35, 46)),
-            Foreground = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(75, 90, 118)),
             Cursor = Cursors.Hand
         };
 
@@ -408,16 +445,14 @@ public sealed class SettingsWindow : Window
         return box;
     }
 
-    private static Button CreateButton(string text, bool isPrimary) => new()
+    private Button CreateButton(string text, bool isPrimary) => new()
     {
         Content = text,
         Padding = new Thickness(12, 6, 12, 6),
         Cursor = Cursors.Hand,
-        Foreground = Brushes.White,
-        Background = isPrimary
-            ? new SolidColorBrush(Color.FromRgb(66, 130, 245))
-            : new SolidColorBrush(Color.FromRgb(42, 48, 60)),
-        BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)),
+        Foreground = ThemePalette.Brush(isPrimary ? _theme.AccentText : _theme.TextPrimary),
+        Background = ThemePalette.Brush(isPrimary ? _theme.Accent : _theme.SecondaryButtonBg),
+        BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
         BorderThickness = new Thickness(1)
     };
 }
