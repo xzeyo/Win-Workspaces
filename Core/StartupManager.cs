@@ -31,7 +31,7 @@ public static class StartupManager
             {
                 string? exePath = Environment.ProcessPath;
                 if (!string.IsNullOrWhiteSpace(exePath))
-                    key.SetValue(AppName, $""{exePath}"");
+                    key.SetValue(AppName, $"\"{exePath}\"");
             }
             else
             {
