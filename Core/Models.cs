@@ -21,6 +21,10 @@ public enum SwitchAnimationStyle
     Slide,
     SlideVertical,
     SlideAuto,
+    Parallax,
+    Deck,
+    Wipe,
+    Spring,
     Zoom,
     SlideZoom
 }
@@ -97,3 +101,9 @@ public sealed record WorkspaceOverviewData(
     int WorkspaceCount,
     WorkspaceMode Mode,
     Dictionary<int, List<WindowSnapshot>> WindowsByWorkspace);
+
+public sealed record SingleWorkspacePreviewData(
+    MonitorState Monitor,
+    int Workspace,
+    bool IsActive,
+    List<WindowSnapshot> Windows);

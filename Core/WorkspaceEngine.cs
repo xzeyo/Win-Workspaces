@@ -525,6 +525,47 @@ public sealed class WorkspaceEngine
         return false;
     }
 
+
+    public SingleWorkspacePreviewData? GetPreviewForWorkspace(IntPtr monitorHandle, int workspace)
+    {
+        if (workspace < 1 || workspace > WorkspaceCount)
+            return null;
+
+        SyncMonitors();
+        CaptureVisibleWindows();
+        PruneClosedWindows();
+
+        if (IsMonitorDisabled(monitorHandle))
+            return null;
+
+        var monState = _monitors.GetMonitorByHandle(monitorHandle);
+        if (monState is null)
+            return null;
+
+        _activeWorkspacePerMonitor.TryAdd(monState.Handle, 1);
+        int activeWs = _activeWorkspacePerMonitor[monState.Handle];
+        var windows = new List<WindowSnapshot>();
+
+        foreach (var (hwnd, state) in _windowMap)
+        {
+            if (state.Monitor != monState.Handle || !NativeMethods.IsWindow(hwnd))
+                continue;
+
+            bool pinned = IsPinned(hwnd);
+            if (!pinned && state.Workspace != workspace)
+                continue;
+
+            if (!NativeMethods.GetWindowRect(hwnd, out var rect) || rect.Width <= 0 || rect.Height <= 0)
+                rect = _lastKnownRects.GetValueOrDefault(hwnd, monState.WorkArea);
+
+            string title = WindowTracker.GetWindowTitle(hwnd);
+            var icon = WindowTracker.GetWindowIcon(hwnd);
+            windows.Add(new WindowSnapshot(hwnd, title, rect, icon, pinned));
+        }
+
+        return new SingleWorkspacePreviewData(monState, workspace, workspace == activeWs, windows);
+    }
+
     public WorkspaceOverviewData? GetOverviewForMonitor(IntPtr monitorHandle)
     {
         SyncMonitors();

@@ -18,15 +18,23 @@ public sealed class WorkspaceBarWindow : Window
     private readonly Action<IntPtr, int> _onSelectWorkspace;
     private readonly Action<IntPtr> _onOpenOverview;
     private readonly Action _onOpenSettings;
+    private readonly Func<IntPtr, int, SingleWorkspacePreviewData?>? _onGetWorkspacePreview;
 
     private readonly DispatcherTimer _hoverPollTimer;
     private readonly DispatcherTimer _hideDelayTimer;
+    private readonly DispatcherTimer _previewShowTimer;
+    private readonly DispatcherTimer _previewHideTimer;
+
+    private WorkspaceHoverPreviewWindow? _hoverPreview;
+    private int? _pendingPreviewWs;
+    private Border? _pendingPreviewPill;
 
     private MonitorState _monitor;
     private int _activeWorkspace;
     private int _totalWorkspaces;
     private BarPosition _position;
     private bool _autoHide;
+    private bool _showHoverPreview;
     private bool _isRevealed;
     private ThemePalette _theme;
 
@@ -36,20 +44,24 @@ public sealed class WorkspaceBarWindow : Window
         int totalWorkspaces,
         BarPosition position,
         bool autoHide,
+        bool showHoverPreview,
         ThemePalette theme,
         Action<IntPtr, int> onSelectWorkspace,
         Action<IntPtr> onOpenOverview,
-        Action onOpenSettings)
+        Action onOpenSettings,
+        Func<IntPtr, int, SingleWorkspacePreviewData?>? onGetWorkspacePreview = null)
     {
         _monitor = monitor;
         _activeWorkspace = activeWorkspace;
         _totalWorkspaces = totalWorkspaces;
         _position = position;
         _autoHide = autoHide;
+        _showHoverPreview = showHoverPreview;
         _theme = theme;
         _onSelectWorkspace = onSelectWorkspace;
         _onOpenOverview = onOpenOverview;
         _onOpenSettings = onOpenSettings;
+        _onGetWorkspacePreview = onGetWorkspacePreview;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -100,6 +112,21 @@ public sealed class WorkspaceBarWindow : Window
                 AnimateHide();
         };
 
+        _previewShowTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+        _previewShowTimer.Tick += (_, _) =>
+        {
+            _previewShowTimer.Stop();
+            ShowPendingPreview();
+        };
+
+        _previewHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        _previewHideTimer.Tick += (_, _) =>
+        {
+            _previewHideTimer.Stop();
+            _pendingPreviewWs = null;
+            _pendingPreviewPill = null;
+            _hoverPreview?.HideAnimated(_position);
+        };
 
         Surfaces.Changed += OnSurfacesChanged;
 
@@ -114,6 +141,7 @@ public sealed class WorkspaceBarWindow : Window
         int totalWorkspaces,
         BarPosition position,
         bool autoHide,
+        bool showHoverPreview,
         ThemePalette theme)
     {
         _monitor = monitor;
@@ -121,7 +149,11 @@ public sealed class WorkspaceBarWindow : Window
         _totalWorkspaces = totalWorkspaces;
         _position = position;
         _autoHide = autoHide;
+        _showHoverPreview = showHoverPreview;
         _theme = theme;
+
+        if (!_showHoverPreview)
+            HideHoverPreviewImmediately();
 
         RebuildPills();
         Reposition();
@@ -148,13 +180,78 @@ public sealed class WorkspaceBarWindow : Window
         RefreshGlass();
     }
 
-    /// <summary>Translucent bar surface — the desktop shows through live, no capture.</summary>
     private void RefreshGlass()
     {
         _outerBorder.Background = Surfaces.PanelBrush(_theme);
     }
 
     private void OnSurfacesChanged() => RefreshGlass();
+
+    private void ScheduleHoverPreview(int workspace, Border pill)
+    {
+        if (!_showHoverPreview || _onGetWorkspacePreview is null || !IsVisible)
+            return;
+
+        _previewHideTimer.Stop();
+        _pendingPreviewWs = workspace;
+        _pendingPreviewPill = pill;
+
+        // Instant swap if already showing another workspace preview; slight debounce on initial hover
+        if (_hoverPreview is { IsVisible: true, Opacity: > 0.2 })
+        {
+            _previewShowTimer.Stop();
+            ShowPendingPreview();
+        }
+        else
+        {
+            _previewShowTimer.Stop();
+            _previewShowTimer.Start();
+        }
+    }
+
+    private void ScheduleHideHoverPreview()
+    {
+        _previewShowTimer.Stop();
+        _previewHideTimer.Stop();
+        _previewHideTimer.Start();
+    }
+
+    private void HideHoverPreviewImmediately()
+    {
+        _previewShowTimer.Stop();
+        _previewHideTimer.Stop();
+        _pendingPreviewWs = null;
+        _pendingPreviewPill = null;
+        _hoverPreview?.Hide();
+    }
+
+    private void ShowPendingPreview()
+    {
+        if (!_showHoverPreview || _onGetWorkspacePreview is null || !IsVisible)
+            return;
+
+        if (_pendingPreviewWs is not int ws || _pendingPreviewPill is null || !_pendingPreviewPill.IsLoaded)
+            return;
+
+        var data = _onGetWorkspacePreview(_monitor.Handle, ws);
+        if (data is null)
+            return;
+
+        try
+        {
+            var pillCenterPx = _pendingPreviewPill.PointToScreen(new Point(_pendingPreviewPill.ActualWidth / 2.0, _pendingPreviewPill.ActualHeight / 2.0));
+            var barEdgePx = _position == BarPosition.Top
+                ? _outerBorder.PointToScreen(new Point(0, _outerBorder.ActualHeight))
+                : _outerBorder.PointToScreen(new Point(0, 0));
+
+            _hoverPreview ??= new WorkspaceHoverPreviewWindow();
+            _hoverPreview.ShowPreview(data, _theme, pillCenterPx, barEdgePx.Y, _position);
+        }
+        catch
+        {
+            // Pill may have been detached during live rebuild
+        }
+    }
 
     private void ApplyAutoHideMode()
     {
@@ -164,7 +261,10 @@ public sealed class WorkspaceBarWindow : Window
                 _hoverPollTimer.Start();
 
             if (!_isRevealed && IsVisible)
+            {
+                HideHoverPreviewImmediately();
                 Hide();
+            }
         }
         else
         {
@@ -253,6 +353,8 @@ public sealed class WorkspaceBarWindow : Window
     private void AnimateHide()
     {
         _isRevealed = false;
+        HideHoverPreviewImmediately();
+
         double endY = _position == BarPosition.Top ? -14 : 14;
         var dur = TimeSpan.FromMilliseconds(160);
         var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
@@ -272,6 +374,10 @@ public sealed class WorkspaceBarWindow : Window
     {
         _hoverPollTimer.Stop();
         _hideDelayTimer.Stop();
+        _previewShowTimer.Stop();
+        _previewHideTimer.Stop();
+        _hoverPreview?.Close();
+        _hoverPreview = null;
         Surfaces.Changed -= OnSurfacesChanged;
         base.OnClosed(e);
     }
@@ -314,13 +420,19 @@ public sealed class WorkspaceBarWindow : Window
             {
                 if (!isActive)
                     pill.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
+                ScheduleHoverPreview(ws, pill);
             };
             pill.MouseLeave += (_, _) =>
             {
                 if (!isActive)
                     pill.Background = ThemePalette.Brush(_theme.PillInactive);
+                ScheduleHideHoverPreview();
             };
-            pill.MouseLeftButtonUp += (_, _) => _onSelectWorkspace(_monitor.Handle, ws);
+            pill.MouseLeftButtonUp += (_, _) =>
+            {
+                HideHoverPreviewImmediately();
+                _onSelectWorkspace(_monitor.Handle, ws);
+            };
             _pillsPanel.Children.Add(pill);
         }
 
@@ -342,9 +454,17 @@ public sealed class WorkspaceBarWindow : Window
             Background = ThemePalette.Brush(_theme.PillInactive),
             Child = VectorIcons.Create(VectorIcons.GridOverview, ThemePalette.Brush(_theme.TextSecondary), size: 12, strokeThickness: 1.5)
         };
-        overviewBtn.MouseEnter += (_, _) => overviewBtn.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
+        overviewBtn.MouseEnter += (_, _) =>
+        {
+            overviewBtn.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
+            ScheduleHideHoverPreview();
+        };
         overviewBtn.MouseLeave += (_, _) => overviewBtn.Background = ThemePalette.Brush(_theme.PillInactive);
-        overviewBtn.MouseLeftButtonUp += (_, _) => _onOpenOverview(_monitor.Handle);
+        overviewBtn.MouseLeftButtonUp += (_, _) =>
+        {
+            HideHoverPreviewImmediately();
+            _onOpenOverview(_monitor.Handle);
+        };
         _pillsPanel.Children.Add(overviewBtn);
     }
 

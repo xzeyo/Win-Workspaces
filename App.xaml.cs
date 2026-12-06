@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 using Workspaces.Core;
@@ -21,7 +22,9 @@ public partial class App : System.Windows.Application
 
     private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
     private readonly Dictionary<IntPtr, WorkspaceBarWindow> _barsByMonitor = [];
-    private readonly Dictionary<IntPtr, (WorkspaceTransitionOverlay Overlay, int Direction)> _pendingTransitions = [];
+    private readonly Dictionary<IntPtr, WorkspaceTransitionOverlay> _transitionOverlays = [];
+    private readonly Dictionary<IntPtr, int> _pendingTransitionDirection = [];
+    private DispatcherTimer _sessionSaveTimer = null!;
     private WorkspaceOverviewWindow? _overviewWindow;
     private SettingsWindow? _settingsWindow;
 
@@ -32,6 +35,14 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         _config = new ConfigManager();
+        _sessionSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        _sessionSaveTimer.Tick += (_, _) =>
+        {
+            _sessionSaveTimer.Stop();
+            if (!_config.Current.SaveAndRestoreSession) return;
+            var snapshot = _engine.ExportSessionState();
+            _ = Task.Run(() => _session.Save(snapshot));
+        };
         _session = new SessionManager();
         _monitors = new MonitorManager();
         _tracker = new WindowTracker();
@@ -78,6 +89,12 @@ public partial class App : System.Windows.Application
                 _osdByMonitor[stale].Close();
                 _osdByMonitor.Remove(stale);
             }
+            foreach (var stale in _transitionOverlays.Keys.Where(h => !activeHandles.Contains(h)).ToList())
+            {
+                _transitionOverlays[stale].Close();
+                _transitionOverlays.Remove(stale);
+                _pendingTransitionDirection.Remove(stale);
+            }
             SyncPersistentBars();
         });
     }
@@ -122,7 +139,7 @@ public partial class App : System.Windows.Application
             int activeWs = _engine.GetActiveWorkspace(handle);
             if (_barsByMonitor.TryGetValue(handle, out var bar))
             {
-                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, theme);
+                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme);
             }
             else
             {
@@ -132,10 +149,12 @@ public partial class App : System.Windows.Application
                     _config.Current.WorkspaceCount,
                     _config.Current.PersistentBarPosition,
                     _config.Current.AutoHidePersistentBar,
+                    _config.Current.ShowBarHoverPreview,
                     theme,
                     (monHandle, ws) => _engine.SwitchWorkspaceOnMonitor(monHandle, ws),
                     monHandle => ToggleOverviewForMonitor(monHandle),
-                    OpenSettings);
+                    OpenSettings,
+                    (monHandle, ws) => _engine.GetPreviewForWorkspace(monHandle, ws));
                 _barsByMonitor[handle] = newBar;
                 if (!_config.Current.AutoHidePersistentBar)
                 {
@@ -153,12 +172,14 @@ public partial class App : System.Windows.Application
 
         Dispatcher.Invoke(() =>
         {
-            if (_pendingTransitions.Remove(monitor.Handle, out var old))
-                old.Overlay.Close();
+            if (!_transitionOverlays.TryGetValue(monitor.Handle, out var overlay))
+            {
+                overlay = new WorkspaceTransitionOverlay();
+                _transitionOverlays[monitor.Handle] = overlay;
+            }
 
-            var overlay = WorkspaceTransitionOverlay.CaptureAndShow(monitor);
-            if (overlay is not null)
-                _pendingTransitions[monitor.Handle] = (overlay, toWs >= fromWs ? 1 : -1);
+            if (overlay.PrepareBeforeSwitch(monitor))
+                _pendingTransitionDirection[monitor.Handle] = toWs >= fromWs ? 1 : -1;
         });
     }
 
@@ -168,19 +189,24 @@ public partial class App : System.Windows.Application
         {
             var theme = CurrentTheme;
 
-            if (_pendingTransitions.Remove(monitor.Handle, out var pending))
+            if (_pendingTransitionDirection.Remove(monitor.Handle, out int direction)
+                && _transitionOverlays.TryGetValue(monitor.Handle, out var overlay))
             {
-                pending.Overlay.PlayAndClose(
+                overlay.BeginTransitionAsync(
                     _config.Current.AnimationStyle,
                     _config.Current.AnimationDurationMs,
-                    pending.Direction);
+                    direction);
             }
 
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
-                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, theme);
+                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme);
 
+            // Debounce session persistence so window enumeration & disk I/O never stutter animations
             if (_config.Current.SaveAndRestoreSession)
-                _session.Save(_engine.ExportSessionState());
+            {
+                _sessionSaveTimer.Stop();
+                _sessionSaveTimer.Start();
+            }
 
             if (_config.Current.ShowOsd)
             {
@@ -399,7 +425,7 @@ public partial class App : System.Windows.Application
 
         _trayMenu.HandleCreated += (_, _) => ModernTrayMenuRenderer.ApplyRoundedCorners(_trayMenu.Handle);
 
-        var headerItem = new Forms.ToolStripMenuItem("Workspaces v2.0")
+        var headerItem = new Forms.ToolStripMenuItem("Workspaces v1.3")
         {
             Enabled = false,
             Font = new Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold)
@@ -445,8 +471,9 @@ public partial class App : System.Windows.Application
             osd.Close();
         foreach (var bar in _barsByMonitor.Values)
             bar.Close();
-        foreach (var pending in _pendingTransitions.Values)
-            pending.Overlay.Close();
+        _sessionSaveTimer.Stop();
+        foreach (var overlay in _transitionOverlays.Values)
+            overlay.Close();
         _overviewWindow?.Close();
         _settingsWindow?.Close();
         _trayIcon.Visible = false;

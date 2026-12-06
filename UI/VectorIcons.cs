@@ -19,6 +19,10 @@ public static class VectorIcons
     public const string ZoomOut = "M 4 4 H 16 V 16 H 4 Z M 7 7 H 13 V 13 H 7 Z";
     public const string Fade = "M 3 5 H 11 V 15 H 3 Z M 9 5 H 17 V 15 H 9 Z";
     public const string Instant = "M 11 2 L 5 11 H 10 L 9 18 L 15 9 H 10 Z";
+    public const string Parallax = "M 3 6 H 13 V 16 H 3 Z M 7 3 H 17 V 13 H 13";
+    public const string Deck = "M 2 5 H 14 V 15 H 2 Z M 6 3 H 18 V 13";
+    public const string Wipe = "M 3 4 H 17 V 16 H 3 Z M 11 4 V 16 M 11 10 H 15 M 13 8 L 15 10 L 13 12";
+    public const string Spring = "M 3 10 C 5 4 7 4 9 10 C 11 16 13 16 15 10 L 17 10";
     public const string Minimize = "M 4 10 H 16";
     public const string Maximize = "M 4.5 4.5 H 15.5 V 15.5 H 4.5 Z";
     public const string Restore = "M 6.5 6.5 V 3.5 H 16.5 V 13.5 H 13.5 M 3.5 6.5 H 13.5 V 16.5 H 3.5 Z";

@@ -45,12 +45,16 @@ public sealed class SettingsWindow : Window
 
     private static readonly AnimCardMeta[] AnimCards =
     [
-        new(SwitchAnimationStyle.Slide, "Slide Horizontal", "Classic left / right sweep", VectorIcons.SlideH),
-        new(SwitchAnimationStyle.SlideVertical, "Slide Vertical", "Smooth up / down sweep", VectorIcons.SlideV),
+        new(SwitchAnimationStyle.Slide, "Push Horizontal", "Seamless side-by-side GPU push", VectorIcons.SlideH),
+        new(SwitchAnimationStyle.SlideVertical, "Push Vertical", "Smooth up / down GPU push", VectorIcons.SlideV),
         new(SwitchAnimationStyle.SlideAuto, "Smart Auto", "Horizontal on wide, vertical on portrait", VectorIcons.Monitors),
-        new(SwitchAnimationStyle.SlideZoom, "Slide + Zoom", "Directional slide with subtle depth", VectorIcons.Sparkles),
-        new(SwitchAnimationStyle.Zoom, "Depth Zoom", "Subtle zoom-out crossfade", VectorIcons.ZoomOut),
-        new(SwitchAnimationStyle.Fade, "Soft Fade", "Clean opacity dissolve", VectorIcons.Fade),
+        new(SwitchAnimationStyle.Parallax, "Parallax Glide", "Incoming glides smoothly over dimmed old", VectorIcons.Parallax),
+        new(SwitchAnimationStyle.Deck, "Card Deck", "Old workspace recedes while new sweeps in", VectorIcons.Deck),
+        new(SwitchAnimationStyle.Spring, "Spring Push", "Lively directional push with subtle settle", VectorIcons.Spring),
+        new(SwitchAnimationStyle.Wipe, "Edge Wipe", "Crisp directional reveal wipe", VectorIcons.Wipe),
+        new(SwitchAnimationStyle.SlideZoom, "Slide + Zoom", "Push transition with subtle depth dip", VectorIcons.Sparkles),
+        new(SwitchAnimationStyle.Zoom, "Cross Zoom", "Smooth depth zoom crossfade", VectorIcons.ZoomOut),
+        new(SwitchAnimationStyle.Fade, "Crossfade", "Clean GPU opacity dissolve", VectorIcons.Fade),
         new(SwitchAnimationStyle.None, "Instant", "Zero delay, no capture", VectorIcons.Instant)
     ];
 
@@ -144,6 +148,7 @@ public sealed class SettingsWindow : Window
     private readonly ToggleButton _showOsdToggle;
     private readonly ToggleButton _showBarToggle;
     private readonly ToggleButton _autoHideBarToggle;
+    private readonly ToggleButton _barHoverPreviewToggle;
 
     private readonly Dictionary<string, ToggleButton> _monitorToggles = [];
 
@@ -352,6 +357,7 @@ public sealed class SettingsWindow : Window
         _showOsdToggle = CreateToggleSwitch(cfg.ShowOsd);
         _showBarToggle = CreateToggleSwitch(cfg.ShowPersistentBar);
         _autoHideBarToggle = CreateToggleSwitch(cfg.AutoHidePersistentBar);
+        _barHoverPreviewToggle = CreateToggleSwitch(cfg.ShowBarHoverPreview);
 
         var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
         foreach (var m in _monitors.Monitors)
@@ -668,7 +674,7 @@ public sealed class SettingsWindow : Window
         var sidebarDock = new DockPanel();
         var versionTag = new TextBlock
         {
-            Text = "Workspaces v1.2",
+            Text = "Workspaces v1.3",
             FontSize = 11,
             Margin = new Thickness(12, 8, 8, 2),
             HorizontalAlignment = HorizontalAlignment.Left
@@ -1115,6 +1121,7 @@ public sealed class SettingsWindow : Window
 
         osdBar.Children.Add(CreateSettingCard("Persistent Workspace Bar", "Show a floating, clickable workspace dock on every enabled display.", _showBarToggle));
         osdBar.Children.Add(CreateSettingCard("Auto-Hide Persistent Bar", "Keep the bar hidden until your cursor hovers the monitor edge.", _autoHideBarToggle));
+        osdBar.Children.Add(CreateSettingCard("Workspace Hover Preview", "Hovering a workspace pill on the persistent bar shows a mini-layout of its apps right beneath it.", _barHoverPreviewToggle));
         osdBar.Children.Add(CreateSettingCard(
             "Persistent Bar Edge",
             "Choose whether the floating dock appears at the top or bottom edge.",
@@ -2077,6 +2084,7 @@ public sealed class SettingsWindow : Window
             OsdOrientation = _selectedOsdOrient,
             ShowPersistentBar = _showBarToggle.IsChecked ?? false,
             AutoHidePersistentBar = _autoHideBarToggle.IsChecked ?? false,
+            ShowBarHoverPreview = _barHoverPreviewToggle.IsChecked ?? true,
             PersistentBarPosition = _selectedBarPos,
             AnimationStyle = _selectedAnimStyle,
             AnimationDurationMs = (int)Math.Round(_animDurationSlider.Value),
@@ -2149,6 +2157,7 @@ public sealed class SettingsWindow : Window
         _selectedOsdOrient = def.OsdOrientation;
         _showBarToggle.IsChecked = def.ShowPersistentBar;
         _autoHideBarToggle.IsChecked = def.AutoHidePersistentBar;
+        _barHoverPreviewToggle.IsChecked = def.ShowBarHoverPreview;
         _selectedBarPos = def.PersistentBarPosition;
         _selectedAnimStyle = def.AnimationStyle;
         _animDurationSlider.Value = def.AnimationDurationMs;
