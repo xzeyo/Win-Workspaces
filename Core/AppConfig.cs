@@ -11,6 +11,7 @@ public sealed class AppConfig
     public OsdPosition OsdPosition { get; set; } = OsdPosition.Bottom;
     public OsdOrientation OsdOrientation { get; set; } = OsdOrientation.Auto;
     public bool ShowPersistentBar { get; set; } = false;
+    public bool AutoHidePersistentBar { get; set; } = false;
     public BarPosition PersistentBarPosition { get; set; } = BarPosition.Bottom;
     public SwitchAnimationStyle AnimationStyle { get; set; } = SwitchAnimationStyle.Slide;
     public int AnimationDurationMs { get; set; } = 180;

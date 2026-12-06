@@ -114,7 +114,7 @@ public partial class App : System.Windows.Application
             int activeWs = _engine.GetActiveWorkspace(handle);
             if (_barsByMonitor.TryGetValue(handle, out var bar))
             {
-                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, theme);
+                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, theme);
             }
             else
             {
@@ -123,13 +123,17 @@ public partial class App : System.Windows.Application
                     activeWs,
                     _config.Current.WorkspaceCount,
                     _config.Current.PersistentBarPosition,
+                    _config.Current.AutoHidePersistentBar,
                     theme,
                     (monHandle, ws) => _engine.SwitchWorkspaceOnMonitor(monHandle, ws),
                     monHandle => ToggleOverviewForMonitor(monHandle),
                     OpenSettings);
                 _barsByMonitor[handle] = newBar;
-                newBar.Show();
-                newBar.Reposition();
+                if (!_config.Current.AutoHidePersistentBar)
+                {
+                    newBar.Show();
+                    newBar.Reposition();
+                }
             }
         }
     }
@@ -165,7 +169,7 @@ public partial class App : System.Windows.Application
             }
 
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
-                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, theme);
+                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, theme);
 
             if (_config.Current.SaveAndRestoreSession)
                 _session.Save(_engine.ExportSessionState());

@@ -40,6 +40,7 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _osdPosCombo;
     private readonly ComboBox _osdOrientCombo;
     private readonly CheckBox _showBarCheck;
+    private readonly CheckBox _autoHideBarCheck;
     private readonly ComboBox _barPosCombo;
 
     private readonly Dictionary<string, CheckBox> _monitorChecks = [];
@@ -122,6 +123,7 @@ public sealed class SettingsWindow : Window
         _osdPosCombo = CreateCombo(Enum.GetNames<OsdPosition>(), cfg.OsdPosition.ToString());
         _osdOrientCombo = CreateCombo(Enum.GetNames<OsdOrientation>(), cfg.OsdOrientation.ToString());
         _showBarCheck = CreateCheck("Show persistent clickable workspace bar per monitor", cfg.ShowPersistentBar);
+        _autoHideBarCheck = CreateCheck("Auto-hide persistent bar (show on cursor hover)", cfg.AutoHidePersistentBar);
         _barPosCombo = CreateCombo(["Bottom", "Top"], cfg.PersistentBarPosition.ToString());
 
         var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
@@ -233,7 +235,7 @@ public sealed class SettingsWindow : Window
         foreach (var lbl in _rowLabels)
             lbl.Foreground = primaryBrush;
 
-        foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _saveSessionCheck, _showOsdCheck, _showBarCheck }.Concat(_monitorChecks.Values))
+        foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _saveSessionCheck, _showOsdCheck, _showBarCheck, _autoHideBarCheck }.Concat(_monitorChecks.Values))
             chk.Foreground = primaryBrush;
 
         foreach (var box in new[] { _nextWsBox, _prevWsBox, _swapNextWsBox, _swapPrevWsBox, _nextMonBox, _prevMonBox, _togglePinBox, _overviewBox, _toggleModeBox, _restoreAllBox, _pinnedProcsBox, _ignoredProcsBox })
@@ -281,6 +283,7 @@ public sealed class SettingsWindow : Window
             CreateRow("OSD Position", _osdPosCombo),
             CreateRow("OSD Orientation", _osdOrientCombo),
             _showBarCheck,
+            _autoHideBarCheck,
             CreateRow("Persistent Bar Position", _barPosCombo)));
 
         var monitorItems = _monitorChecks.Values.Cast<UIElement>().ToArray();
@@ -404,6 +407,7 @@ public sealed class SettingsWindow : Window
             OsdPosition = Enum.TryParse<OsdPosition>(_osdPosCombo.SelectedItem?.ToString(), out var op) ? op : OsdPosition.Bottom,
             OsdOrientation = Enum.TryParse<OsdOrientation>(_osdOrientCombo.SelectedItem?.ToString(), out var oo) ? oo : OsdOrientation.Auto,
             ShowPersistentBar = _showBarCheck.IsChecked ?? false,
+            AutoHidePersistentBar = _autoHideBarCheck.IsChecked ?? false,
             PersistentBarPosition = Enum.TryParse<BarPosition>(_barPosCombo.SelectedItem?.ToString(), out var bp) ? bp : BarPosition.Bottom,
             AnimationStyle = Enum.TryParse<SwitchAnimationStyle>(_animStyleCombo.SelectedItem?.ToString(), out var anim) ? anim : SwitchAnimationStyle.Slide,
             AnimationDurationMs = int.TryParse(_animDurationCombo.Text.Trim(), out var dur) ? dur : 180,
@@ -465,6 +469,7 @@ public sealed class SettingsWindow : Window
         _osdPosCombo.SelectedItem = def.OsdPosition.ToString();
         _osdOrientCombo.SelectedItem = def.OsdOrientation.ToString();
         _showBarCheck.IsChecked = def.ShowPersistentBar;
+        _autoHideBarCheck.IsChecked = def.AutoHidePersistentBar;
         _barPosCombo.SelectedItem = def.PersistentBarPosition.ToString();
         _animStyleCombo.SelectedItem = def.AnimationStyle.ToString();
         _animDurationCombo.Text = def.AnimationDurationMs.ToString();
