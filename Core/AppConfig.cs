@@ -15,6 +15,7 @@ public sealed class AppConfig
     public SwitchAnimationStyle AnimationStyle { get; set; } = SwitchAnimationStyle.Slide;
     public int AnimationDurationMs { get; set; } = 180;
     public bool StartWithWindows { get; set; } = false;
+    public bool SaveAndRestoreSession { get; set; } = true;
     public List<string> DisabledMonitors { get; set; } = [];
     public KeybindConfig Keybinds { get; set; } = new();
     public WindowRulesConfig Rules { get; set; } = new();

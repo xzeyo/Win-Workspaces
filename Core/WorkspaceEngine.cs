@@ -430,6 +430,129 @@ public sealed class WorkspaceEngine
         return GetOverviewForMonitor(activeMonHandle);
     }
 
+
+    public SessionState ExportSessionState()
+    {
+        SyncMonitors();
+        CaptureVisibleWindows();
+        PruneClosedWindows();
+
+        var state = new SessionState();
+
+        foreach (var mon in _monitors.Monitors)
+        {
+            if (_disabledMonitors.Contains(mon.DeviceName))
+                continue;
+
+            _activeWorkspacePerMonitor.TryAdd(mon.Handle, 1);
+            state.ActiveWorkspaceByMonitor[mon.DeviceName] = _activeWorkspacePerMonitor[mon.Handle];
+        }
+
+        foreach (var (hwnd, map) in _windowMap)
+        {
+            if (!NativeMethods.IsWindow(hwnd))
+                continue;
+
+            var mon = _monitors.GetMonitorByHandle(map.Monitor);
+            if (mon is null || _disabledMonitors.Contains(mon.DeviceName))
+                continue;
+
+            string? procName = WindowTracker.GetProcessName(hwnd);
+            if (string.IsNullOrWhiteSpace(procName))
+                continue;
+
+            state.Windows.Add(new SavedWindowEntry
+            {
+                ProcessName = procName,
+                Title = WindowTracker.GetWindowTitle(hwnd),
+                MonitorDeviceName = mon.DeviceName,
+                Workspace = Math.Clamp(map.Workspace, 1, WorkspaceCount),
+                IsPinned = _manualPinnedWindows.Contains(hwnd)
+            });
+        }
+
+        return state;
+    }
+
+    public void RestoreSessionState(SessionState session)
+    {
+        if (session is null)
+            return;
+
+        SyncMonitors();
+
+        var monByDevice = _monitors.Monitors.ToDictionary(m => m.DeviceName, m => m, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (deviceName, activeWs) in session.ActiveWorkspaceByMonitor)
+        {
+            if (monByDevice.TryGetValue(deviceName, out var mon) && !_disabledMonitors.Contains(mon.DeviceName))
+                _activeWorkspacePerMonitor[mon.Handle] = Math.Clamp(activeWs, 1, WorkspaceCount);
+        }
+
+        var remaining = session.Windows.ToList();
+        var visibleWindows = _tracker.GetVisibleManageableWindows(_ignoredProcesses);
+
+        foreach (var (hwnd, currentMonHandle) in visibleWindows)
+        {
+            if (IsMonitorDisabled(currentMonHandle))
+                continue;
+
+            string? procName = WindowTracker.GetProcessName(hwnd);
+            if (string.IsNullOrWhiteSpace(procName))
+                continue;
+
+            string title = WindowTracker.GetWindowTitle(hwnd);
+            var currentMon = _monitors.GetMonitorByHandle(currentMonHandle);
+            string currentDevice = currentMon?.DeviceName ?? string.Empty;
+
+            // Tiered greedy match so multiple windows of the same app restore accurately
+            SavedWindowEntry? match =
+                remaining.FirstOrDefault(e =>
+                    e.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase) &&
+                    e.Title.Equals(title, StringComparison.OrdinalIgnoreCase) &&
+                    e.MonitorDeviceName.Equals(currentDevice, StringComparison.OrdinalIgnoreCase))
+                ?? remaining.FirstOrDefault(e =>
+                    e.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase) &&
+                    e.Title.Equals(title, StringComparison.OrdinalIgnoreCase))
+                ?? remaining.FirstOrDefault(e =>
+                    e.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase) &&
+                    e.MonitorDeviceName.Equals(currentDevice, StringComparison.OrdinalIgnoreCase))
+                ?? remaining.FirstOrDefault(e =>
+                    e.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase));
+
+            if (match is null)
+                continue;
+
+            remaining.Remove(match);
+
+            IntPtr targetMonHandle = currentMonHandle;
+            if (monByDevice.TryGetValue(match.MonitorDeviceName, out var savedMon)
+                && !_disabledMonitors.Contains(savedMon.DeviceName))
+            {
+                targetMonHandle = savedMon.Handle;
+                if (targetMonHandle != currentMonHandle)
+                    MoveWindowIntoMonitorWorkArea(hwnd, savedMon);
+            }
+
+            if (match.IsPinned)
+                _manualPinnedWindows.Add(hwnd);
+
+            int targetWs = Math.Clamp(match.Workspace, 1, WorkspaceCount);
+            _activeWorkspacePerMonitor.TryAdd(targetMonHandle, 1);
+
+            if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+                _lastKnownRects[hwnd] = rect;
+
+            _windowMap[hwnd] = (targetMonHandle, targetWs);
+
+            if (!IsPinned(hwnd) && _activeWorkspacePerMonitor[targetMonHandle] != targetWs)
+            {
+                if (_hiddenWindows.Add(hwnd))
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+            }
+        }
+    }
+
     public void RestoreAllWindows()
     {
         foreach (var hwnd in _hiddenWindows.ToList())

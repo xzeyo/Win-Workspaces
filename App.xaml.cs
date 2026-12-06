@@ -10,6 +10,7 @@ namespace Workspaces;
 public partial class App : System.Windows.Application
 {
     private ConfigManager _config = null!;
+    private SessionManager _session = null!;
     private MonitorManager _monitors = null!;
     private WindowTracker _tracker = null!;
     private WorkspaceEngine _engine = null!;
@@ -29,6 +30,7 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         _config = new ConfigManager();
+        _session = new SessionManager();
         _monitors = new MonitorManager();
         _tracker = new WindowTracker();
         _engine = new WorkspaceEngine(_monitors, _tracker);
@@ -45,6 +47,17 @@ public partial class App : System.Windows.Application
         DispatcherUnhandledException += (_, _) => _engine.RestoreAllWindows();
 
         ApplyConfiguration(_config.Current);
+
+        if (_config.Current.SaveAndRestoreSession)
+        {
+            var savedSession = _session.Load();
+            if (savedSession is not null)
+            {
+                _engine.RestoreSessionState(savedSession);
+                SyncPersistentBars();
+            }
+        }
+
         SetupTrayIcon();
     }
 
@@ -152,6 +165,9 @@ public partial class App : System.Windows.Application
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
                 bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, theme);
 
+            if (_config.Current.SaveAndRestoreSession)
+                _session.Save(_engine.ExportSessionState());
+
             if (_config.Current.ShowOsd)
             {
                 if (!_osdByMonitor.TryGetValue(monitor.Handle, out var osd))
@@ -231,6 +247,12 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void SaveSessionManual()
+    {
+        _session.Save(_engine.ExportSessionState());
+        _trayIcon.ShowBalloonTip(1500, "Workspaces", "Current workspace session saved.", Forms.ToolTipIcon.Info);
+    }
+
     private void TogglePin()
     {
         var result = _engine.TogglePinActiveWindow();
@@ -307,6 +329,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         menu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
+        menu.Items.Add("Save Session Now", null, (_, _) => SaveSessionManual());
         menu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Shutdown());
@@ -324,6 +347,9 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
+        if (_config.Current.SaveAndRestoreSession)
+            _session.Save(_engine.ExportSessionState());
+
         _engine.RestoreAllWindows();
         _hotkeys.Dispose();
         _config.Dispose();

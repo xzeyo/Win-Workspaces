@@ -25,6 +25,7 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _countCombo;
     private readonly CheckBox _wrapAroundCheck;
     private readonly CheckBox _startupCheck;
+    private readonly CheckBox _saveSessionCheck;
 
     private readonly ComboBox _themeCombo;
     private readonly ComboBox _animStyleCombo;
@@ -92,6 +93,7 @@ public sealed class SettingsWindow : Window
 
         _wrapAroundCheck = CreateCheck("Wrap around when cycling Next / Previous workspace", cfg.WrapAround);
         _startupCheck = CreateCheck("Start automatically with Windows", StartupManager.IsEnabled() || cfg.StartWithWindows);
+        _saveSessionCheck = CreateCheck("Save & restore workspace apps on startup", cfg.SaveAndRestoreSession);
 
         _themeCombo = CreateCombo(Enum.GetNames<AppTheme>(), cfg.Theme.ToString());
         _animStyleCombo = CreateCombo(["None", "Fade", "Slide"], cfg.AnimationStyle.ToString());
@@ -161,7 +163,7 @@ public sealed class SettingsWindow : Window
         foreach (var lbl in _rowLabels)
             lbl.Foreground = primaryBrush;
 
-        foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _showOsdCheck, _showBarCheck }.Concat(_monitorChecks.Values))
+        foreach (var chk in new[] { _wrapAroundCheck, _startupCheck, _saveSessionCheck, _showOsdCheck, _showBarCheck }.Concat(_monitorChecks.Values))
             chk.Foreground = primaryBrush;
 
         foreach (var box in new[] { _nextWsBox, _prevWsBox, _nextMonBox, _prevMonBox, _togglePinBox, _overviewBox, _toggleModeBox, _restoreAllBox, _pinnedProcsBox, _ignoredProcsBox })
@@ -196,6 +198,7 @@ public sealed class SettingsWindow : Window
         form.Children.Add(CreateRow("Workspaces per Monitor", _countCombo));
         form.Children.Add(_wrapAroundCheck);
         form.Children.Add(_startupCheck);
+        form.Children.Add(_saveSessionCheck);
 
         form.Children.Add(CreateSectionHeader("Themes, OSD & Animations"));
         form.Children.Add(CreateRow("Color Theme", _themeCombo));
@@ -300,6 +303,7 @@ public sealed class SettingsWindow : Window
             AnimationStyle = Enum.TryParse<SwitchAnimationStyle>(_animStyleCombo.SelectedItem?.ToString(), out var anim) ? anim : SwitchAnimationStyle.Slide,
             AnimationDurationMs = int.TryParse(_animDurationCombo.Text.Trim(), out var dur) ? dur : 180,
             StartWithWindows = _startupCheck.IsChecked ?? false,
+            SaveAndRestoreSession = _saveSessionCheck.IsChecked ?? true,
             DisabledMonitors = disabledMonitors,
             Keybinds = new KeybindConfig
             {
@@ -356,6 +360,7 @@ public sealed class SettingsWindow : Window
         _animStyleCombo.SelectedItem = def.AnimationStyle.ToString();
         _animDurationCombo.Text = def.AnimationDurationMs.ToString();
         _startupCheck.IsChecked = def.StartWithWindows;
+        _saveSessionCheck.IsChecked = def.SaveAndRestoreSession;
         foreach (var check in _monitorChecks.Values)
             check.IsChecked = true;
         _switchModCombo.Text = def.Keybinds.SwitchModifier;
