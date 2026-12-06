@@ -26,6 +26,9 @@ public sealed record ThemePalette(
     Color ControlBorder,
     Color SecondaryButtonBg)
 {
+    /// <summary>True for light palettes; glass tint, edges and saturation adapt to it.</summary>
+    public bool IsLight => (0.299 * WindowBg.R + 0.587 * WindowBg.G + 0.114 * WindowBg.B) > 150;
+
     public static SolidColorBrush Brush(Color color)
     {
         var b = new SolidColorBrush(color);
@@ -47,13 +50,68 @@ public sealed record ThemePalette(
 
 public static class ThemeManager
 {
+    /// <summary>User-editable Custom theme seeds, driven from AppConfig.CustomTheme.</summary>
+    public static (Color Base, Color Canvas, Color Text, Color Accent) CustomColors { get; set; } =
+        (Color.FromRgb(16, 20, 28), Color.FromRgb(11, 15, 22), Color.FromRgb(242, 245, 251), Color.FromRgb(79, 140, 255));
+
+    public static void SetCustomColors(string? baseHex, string? canvasHex, string? textHex, string? accentHex)
+    {
+        CustomColors = (
+            ParseHex(baseHex, CustomColors.Base),
+            ParseHex(canvasHex, CustomColors.Canvas),
+            ParseHex(textHex, CustomColors.Text),
+            ParseHex(accentHex, CustomColors.Accent));
+    }
+
+    private static Color ParseHex(string? hex, Color fallback)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(hex) && ColorConverter.ConvertFromString(hex.Trim()) is Color c)
+                return c;
+        }
+        catch { }
+        return fallback;
+    }
+
+    private static ThemePalette BuildCustomPalette()
+    {
+        var (bg, canvas, text, accent) = CustomColors;
+        bool light = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) > 150;
+        Color accentText = (0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B) > 160
+            ? Color.FromRgb(16, 18, 24)
+            : Colors.White;
+
+        return new ThemePalette(
+            WindowBg: bg,
+            SurfaceBg: ThemePalette.WithAlpha(ThemePalette.Blend(bg, text, light ? 0.05 : 0.10), 240),
+            SurfaceBorder: ThemePalette.WithAlpha(accent, (byte)(light ? 110 : 100)),
+            CardBg: ThemePalette.WithAlpha(ThemePalette.Blend(bg, text, light ? 0.06 : 0.13), 228),
+            ActiveCardBg: ThemePalette.WithAlpha(ThemePalette.Blend(bg, accent, 0.18), 236),
+            CanvasBg: canvas,
+            TextPrimary: text,
+            TextSecondary: ThemePalette.Blend(text, bg, 0.35),
+            TextMuted: ThemePalette.Blend(text, bg, 0.60),
+            Accent: accent,
+            AccentText: accentText,
+            PillInactive: ThemePalette.WithAlpha(text, (byte)(light ? 40 : 45)),
+            WindowBoxBg: ThemePalette.WithAlpha(ThemePalette.Blend(bg, accent, 0.10), 215),
+            WindowBoxBorder: ThemePalette.WithAlpha(accent, 185),
+            PinnedBg: ThemePalette.WithAlpha(ThemePalette.Blend(bg, text, 0.12), 205),
+            PinnedBorder: ThemePalette.WithAlpha(text, 200),
+            PinnedText: ThemePalette.Blend(text, bg, 0.10),
+            ControlBg: ThemePalette.Blend(bg, text, light ? 0.05 : 0.10),
+            ControlBorder: ThemePalette.Blend(bg, text, light ? 0.16 : 0.22),
+            SecondaryButtonBg: ThemePalette.Blend(bg, text, light ? 0.05 : 0.10));
+    }
+
     public static void ApplyToApplicationResources(AppTheme theme)
     {
         var app = Application.Current;
         if (app is null) return;
 
         var p = GetPalette(theme);
-        bool isLight = theme == AppTheme.Light;
+        bool isLight = p.IsLight;
 
         var res = app.Resources;
         res["BrushWindowBg"] = ThemePalette.Brush(p.WindowBg);
@@ -77,12 +135,12 @@ public static class ThemeManager
     public static ThemePalette GetPalette(AppTheme theme) => theme switch
     {
         AppTheme.CatppuccinMocha => new ThemePalette(
-            WindowBg: Color.FromRgb(24, 24, 37),
+            WindowBg: Color.FromRgb(30, 30, 46), // official base (was mantle #181825 — one level too dark)
             SurfaceBg: Color.FromArgb(236, 30, 30, 46),
             SurfaceBorder: Color.FromArgb(100, 180, 190, 254),
             CardBg: Color.FromArgb(225, 36, 36, 54),
             ActiveCardBg: Color.FromArgb(235, 52, 46, 78),
-            CanvasBg: Color.FromRgb(20, 20, 32),
+            CanvasBg: Color.FromRgb(17, 17, 27), // official crust (was #141420 — not an official color)
             TextPrimary: Color.FromRgb(205, 214, 244),
             TextSecondary: Color.FromRgb(166, 173, 200),
             TextMuted: Color.FromRgb(127, 132, 156),
@@ -97,6 +155,28 @@ public static class ThemeManager
             ControlBg: Color.FromRgb(49, 50, 68),
             ControlBorder: Color.FromRgb(88, 91, 112),
             SecondaryButtonBg: Color.FromRgb(49, 50, 68)),
+
+        AppTheme.CatppuccinLatte => new ThemePalette(
+            WindowBg: Color.FromRgb(239, 241, 245),
+            SurfaceBg: Color.FromArgb(242, 230, 233, 239),
+            SurfaceBorder: Color.FromArgb(110, 150, 155, 175),
+            CardBg: Color.FromArgb(235, 255, 255, 255),
+            ActiveCardBg: Color.FromArgb(245, 228, 231, 252),
+            CanvasBg: Color.FromRgb(220, 224, 232),
+            TextPrimary: Color.FromRgb(76, 79, 105),
+            TextSecondary: Color.FromRgb(108, 111, 133),
+            TextMuted: Color.FromRgb(156, 160, 176),
+            Accent: Color.FromRgb(114, 135, 253),
+            AccentText: Color.FromRgb(255, 255, 255),
+            PillInactive: Color.FromArgb(45, 76, 79, 105),
+            WindowBoxBg: Color.FromArgb(235, 238, 240, 246),
+            WindowBoxBorder: Color.FromArgb(175, 114, 135, 253),
+            PinnedBg: Color.FromArgb(225, 254, 243, 199),
+            PinnedBorder: Color.FromArgb(225, 223, 142, 29),
+            PinnedText: Color.FromRgb(146, 96, 14),
+            ControlBg: Color.FromRgb(255, 255, 255),
+            ControlBorder: Color.FromRgb(188, 192, 204),
+            SecondaryButtonBg: Color.FromRgb(230, 233, 239)),
 
         AppTheme.Nord => new ThemePalette(
             WindowBg: Color.FromRgb(46, 52, 64),
@@ -187,15 +267,15 @@ public static class ThemeManager
             SecondaryButtonBg: Color.FromRgb(60, 56, 54)),
 
         AppTheme.Everforest => new ThemePalette(
-            WindowBg: Color.FromRgb(35, 42, 46),
+            WindowBg: Color.FromRgb(45, 53, 59), // official bg0 medium (was #232A2E = bg_dim, one level too dark)
             SurfaceBg: Color.FromArgb(238, 40, 48, 52),
             SurfaceBorder: Color.FromArgb(105, 167, 192, 128),
             CardBg: Color.FromArgb(226, 47, 56, 62),
             ActiveCardBg: Color.FromArgb(236, 58, 74, 66),
-            CanvasBg: Color.FromRgb(30, 36, 40),
+            CanvasBg: Color.FromRgb(35, 42, 46), // official bg_dim — demoted from window bg
             TextPrimary: Color.FromRgb(211, 198, 170),
             TextSecondary: Color.FromRgb(157, 169, 160),
-            TextMuted: Color.FromRgb(122, 132, 120),
+            TextMuted: Color.FromRgb(133, 146, 137), // official grey1 (was #7A8478, not official)
             Accent: Color.FromRgb(167, 192, 128),
             AccentText: Color.FromRgb(30, 36, 40),
             PillInactive: Color.FromArgb(44, 211, 198, 170),
@@ -212,9 +292,9 @@ public static class ThemeManager
             WindowBg: Color.FromRgb(26, 27, 38),
             SurfaceBg: Color.FromArgb(238, 22, 22, 30),
             SurfaceBorder: Color.FromArgb(105, 122, 162, 247),
-            CardBg: Color.FromArgb(225, 31, 35, 53),
+            CardBg: Color.FromArgb(225, 30, 32, 46), // official line-highlight #1E202E
             ActiveCardBg: Color.FromArgb(235, 41, 46, 78),
-            CanvasBg: Color.FromRgb(20, 21, 30),
+            CanvasBg: Color.FromRgb(22, 22, 30), // official bg_dark #16161E (sideBar/panel bg in tokyo-night-vscode)
             TextPrimary: Color.FromRgb(192, 202, 245),
             TextSecondary: Color.FromRgb(154, 165, 206),
             TextMuted: Color.FromRgb(86, 95, 137),
@@ -229,6 +309,116 @@ public static class ThemeManager
             ControlBg: Color.FromRgb(36, 40, 59),
             ControlBorder: Color.FromRgb(65, 72, 104),
             SecondaryButtonBg: Color.FromRgb(41, 46, 66)),
+
+        AppTheme.OneDark => new ThemePalette(
+            WindowBg: Color.FromRgb(40, 44, 52),
+            SurfaceBg: Color.FromArgb(236, 33, 37, 43),
+            SurfaceBorder: Color.FromArgb(100, 97, 175, 239),
+            CardBg: Color.FromArgb(225, 48, 53, 62),
+            ActiveCardBg: Color.FromArgb(235, 40, 52, 72),
+            CanvasBg: Color.FromRgb(29, 32, 38),
+            TextPrimary: Color.FromRgb(230, 233, 238),
+            TextSecondary: Color.FromRgb(171, 178, 191),
+            TextMuted: Color.FromRgb(92, 99, 112),
+            Accent: Color.FromRgb(97, 175, 239),
+            AccentText: Color.FromRgb(28, 32, 38),
+            PillInactive: Color.FromArgb(45, 171, 178, 191),
+            WindowBoxBg: Color.FromArgb(215, 58, 64, 74),
+            WindowBoxBorder: Color.FromArgb(185, 97, 175, 239),
+            PinnedBg: Color.FromArgb(205, 60, 74, 48),
+            PinnedBorder: Color.FromArgb(225, 152, 195, 121),
+            PinnedText: Color.FromRgb(152, 195, 121),
+            ControlBg: Color.FromRgb(55, 61, 70),
+            ControlBorder: Color.FromRgb(86, 99, 120),
+            SecondaryButtonBg: Color.FromRgb(48, 53, 62)),
+
+        AppTheme.GitHubDark => new ThemePalette(
+            WindowBg: Color.FromRgb(22, 27, 34),
+            SurfaceBg: Color.FromArgb(236, 20, 25, 31),
+            SurfaceBorder: Color.FromArgb(160, 48, 54, 61),
+            CardBg: Color.FromArgb(225, 28, 33, 40),
+            ActiveCardBg: Color.FromArgb(235, 32, 42, 58),
+            CanvasBg: Color.FromRgb(13, 17, 23),
+            TextPrimary: Color.FromRgb(230, 237, 243),
+            TextSecondary: Color.FromRgb(145, 152, 161),
+            TextMuted: Color.FromRgb(110, 118, 129),
+            Accent: Color.FromRgb(47, 129, 247),
+            AccentText: Color.FromRgb(255, 255, 255),
+            PillInactive: Color.FromArgb(45, 230, 237, 243),
+            WindowBoxBg: Color.FromArgb(215, 33, 38, 45),
+            WindowBoxBorder: Color.FromArgb(185, 47, 129, 247),
+            PinnedBg: Color.FromArgb(205, 36, 54, 40),
+            PinnedBorder: Color.FromArgb(225, 63, 185, 80),
+            PinnedText: Color.FromRgb(63, 185, 80),
+            ControlBg: Color.FromRgb(33, 38, 45),
+            ControlBorder: Color.FromRgb(64, 72, 82),
+            SecondaryButtonBg: Color.FromRgb(33, 38, 45)),
+
+        AppTheme.SolarizedDark => new ThemePalette(
+            WindowBg: Color.FromRgb(0, 43, 54),
+            SurfaceBg: Color.FromArgb(236, 2, 36, 45),
+            SurfaceBorder: Color.FromArgb(105, 38, 139, 210),
+            CardBg: Color.FromArgb(225, 7, 54, 66),
+            ActiveCardBg: Color.FromArgb(235, 12, 66, 78),
+            CanvasBg: Color.FromRgb(0, 32, 40),
+            TextPrimary: Color.FromRgb(214, 222, 220),
+            TextSecondary: Color.FromRgb(147, 161, 161),
+            TextMuted: Color.FromRgb(88, 110, 117),
+            Accent: Color.FromRgb(181, 137, 0),
+            AccentText: Color.FromRgb(0, 43, 54),
+            PillInactive: Color.FromArgb(45, 147, 161, 161),
+            WindowBoxBg: Color.FromArgb(215, 10, 60, 72),
+            WindowBoxBorder: Color.FromArgb(190, 181, 137, 0),
+            PinnedBg: Color.FromArgb(205, 74, 66, 20),
+            PinnedBorder: Color.FromArgb(225, 133, 153, 0),
+            PinnedText: Color.FromRgb(133, 153, 0),
+            ControlBg: Color.FromRgb(7, 54, 66), // official base02 #073642
+            ControlBorder: Color.FromRgb(68, 99, 110),
+            SecondaryButtonBg: Color.FromRgb(7, 54, 66)),
+
+        AppTheme.Kanagawa => new ThemePalette(
+            WindowBg: Color.FromRgb(31, 31, 40),
+            SurfaceBg: Color.FromArgb(236, 24, 24, 32),
+            SurfaceBorder: Color.FromArgb(105, 126, 156, 216),
+            CardBg: Color.FromArgb(225, 38, 38, 51),
+            ActiveCardBg: Color.FromArgb(235, 44, 48, 66),
+            CanvasBg: Color.FromRgb(22, 22, 29),
+            TextPrimary: Color.FromRgb(220, 215, 186),
+            TextSecondary: Color.FromRgb(200, 192, 147),
+            TextMuted: Color.FromRgb(114, 113, 105),
+            Accent: Color.FromRgb(126, 156, 216),
+            AccentText: Color.FromRgb(31, 31, 40),
+            PillInactive: Color.FromArgb(45, 220, 215, 186),
+            WindowBoxBg: Color.FromArgb(215, 42, 42, 55),
+            WindowBoxBorder: Color.FromArgb(185, 126, 156, 216),
+            PinnedBg: Color.FromArgb(205, 70, 62, 34),
+            PinnedBorder: Color.FromArgb(225, 255, 160, 102),
+            PinnedText: Color.FromRgb(255, 160, 102),
+            ControlBg: Color.FromRgb(42, 42, 55),
+            ControlBorder: Color.FromRgb(84, 84, 109),
+            SecondaryButtonBg: Color.FromRgb(42, 42, 55)),
+
+        AppTheme.Synthwave84 => new ThemePalette(
+            WindowBg: Color.FromRgb(38, 35, 53), // official editor bg #262335
+            SurfaceBg: Color.FromArgb(236, 28, 22, 34),
+            SurfaceBorder: Color.FromArgb(105, 255, 126, 219),
+            CardBg: Color.FromArgb(225, 42, 34, 54),
+            ActiveCardBg: Color.FromArgb(235, 56, 38, 74),
+            CanvasBg: Color.FromRgb(24, 19, 30),
+            TextPrimary: Color.FromRgb(243, 243, 243),
+            TextSecondary: Color.FromRgb(198, 183, 212),
+            TextMuted: Color.FromRgb(110, 95, 130),
+            Accent: Color.FromRgb(255, 126, 219),
+            AccentText: Color.FromRgb(34, 27, 42),
+            PillInactive: Color.FromArgb(48, 243, 243, 243),
+            WindowBoxBg: Color.FromArgb(215, 50, 40, 66),
+            WindowBoxBorder: Color.FromArgb(190, 54, 249, 246),
+            PinnedBg: Color.FromArgb(205, 60, 40, 30),
+            PinnedBorder: Color.FromArgb(225, 54, 249, 246),
+            PinnedText: Color.FromRgb(54, 249, 246),
+            ControlBg: Color.FromRgb(46, 38, 60),
+            ControlBorder: Color.FromRgb(122, 92, 204),
+            SecondaryButtonBg: Color.FromRgb(46, 38, 60)),
 
         AppTheme.Monochrome => new ThemePalette(
             WindowBg: Color.FromRgb(15, 15, 17),
@@ -273,6 +463,8 @@ public static class ThemeManager
             ControlBg: Color.FromRgb(255, 255, 255),
             ControlBorder: Color.FromRgb(186, 196, 214),
             SecondaryButtonBg: Color.FromRgb(226, 232, 242)),
+
+        AppTheme.Custom => BuildCustomPalette(),
 
         _ => new ThemePalette( // Midnight
             WindowBg: Color.FromRgb(16, 19, 26),

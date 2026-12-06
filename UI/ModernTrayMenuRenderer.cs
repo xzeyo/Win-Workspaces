@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using Workspaces.Core;
 
 namespace Workspaces.UI;
 
@@ -12,6 +13,26 @@ public sealed class ModernTrayMenuRenderer : ToolStripProfessionalRenderer
     private readonly Color _text;
     private readonly Color _muted;
     private readonly Color _accent;
+
+    // Windows 11 can round popup corners through DWM; older builds keep square edges.
+    private static readonly bool IsWin11 = Environment.OSVersion.Version.Build >= 22000;
+
+    /// <summary>Asks DWM to round the corners of the menu's popup window (Windows 11+).</summary>
+    public static void ApplyRoundedCorners(IntPtr hwnd)
+    {
+        if (!IsWin11 || hwnd == IntPtr.Zero)
+            return;
+
+        try
+        {
+            int corner = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        }
+        catch
+        {
+            // Cosmetic only.
+        }
+    }
 
     public ModernTrayMenuRenderer(ThemePalette palette)
         : base(new FlatColorTable(ToDrawing(palette.WindowBg), ToDrawing(palette.SurfaceBorder)))
@@ -37,7 +58,16 @@ public sealed class ModernTrayMenuRenderer : ToolStripProfessionalRenderer
     {
         using var pen = new Pen(_border, 1);
         var r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
-        e.Graphics.DrawRectangle(pen, r);
+        if (IsWin11)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = RoundedRect(r, 8);
+            e.Graphics.DrawPath(pen, path);
+        }
+        else
+        {
+            e.Graphics.DrawRectangle(pen, r);
+        }
     }
 
     protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
@@ -48,7 +78,7 @@ public sealed class ModernTrayMenuRenderer : ToolStripProfessionalRenderer
         if (e.Item.Selected)
         {
             var rect = new Rectangle(4, 1, e.Item.Bounds.Width - 8, e.Item.Bounds.Height - 2);
-            using var path = RoundedRect(rect, 5);
+            using var path = RoundedRect(rect, 6);
             using var brush = new SolidBrush(_hover);
             e.Graphics.FillPath(brush, path);
         }

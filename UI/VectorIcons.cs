@@ -20,6 +20,8 @@ public static class VectorIcons
     public const string Fade = "M 3 5 H 11 V 15 H 3 Z M 9 5 H 17 V 15 H 9 Z";
     public const string Instant = "M 11 2 L 5 11 H 10 L 9 18 L 15 9 H 10 Z";
     public const string Minimize = "M 4 10 H 16";
+    public const string Maximize = "M 4.5 4.5 H 15.5 V 15.5 H 4.5 Z";
+    public const string Restore = "M 6.5 6.5 V 3.5 H 16.5 V 13.5 H 13.5 M 3.5 6.5 H 13.5 V 16.5 H 3.5 Z";
     public const string Close = "M 5 5 L 15 15 M 15 5 L 5 15";
     public const string FileCode = "M 5 2 H 12 L 16 6 V 18 H 5 Z M 12 2 V 6 H 16 M 8 11 L 6.5 12.5 L 8 14 M 12 11 L 13.5 12.5 L 12 14";
     public const string RotateCcw = "M 4 10 A 6 6 0 1 0 6 5.3 M 4 4 V 8 H 8";

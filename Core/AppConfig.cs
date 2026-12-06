@@ -8,6 +8,10 @@ public sealed class AppConfig
     public bool WrapAround { get; set; } = true;
     public AppTheme Theme { get; set; } = AppTheme.Midnight;
     public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.Acrylic;
+    public int PanelOpacity { get; set; } = 70;
+    public int ScrimOpacity { get; set; } = 60;
+    public int WindowOpacity { get; set; } = 90; // settings window fill over its backdrop blur
+    public CustomThemeConfig CustomTheme { get; set; } = new();
     public bool ShowOsd { get; set; } = true;
     public OsdPosition OsdPosition { get; set; } = OsdPosition.Bottom;
     public OsdOrientation OsdOrientation { get; set; } = OsdOrientation.Auto;
@@ -26,6 +30,10 @@ public sealed class AppConfig
     {
         WorkspaceCount = Math.Clamp(WorkspaceCount, 2, 9);
         AnimationDurationMs = Math.Clamp(AnimationDurationMs, 60, 600);
+        PanelOpacity = Math.Clamp(PanelOpacity, 30, 100);
+        ScrimOpacity = Math.Clamp(ScrimOpacity, 10, 100);
+        WindowOpacity = Math.Clamp(WindowOpacity, 40, 100);
+        CustomTheme ??= new CustomThemeConfig();
         DisabledMonitors ??= [];
         Keybinds ??= new KeybindConfig();
         Rules ??= new WindowRulesConfig();
@@ -64,6 +72,14 @@ public sealed class KeybindConfig
     public string Overview { get; set; } = "Alt+O";
     public string ToggleMode { get; set; } = "Ctrl+Alt+M";
     public string RestoreAll { get; set; } = "Ctrl+Alt+R";
+}
+
+public sealed class CustomThemeConfig
+{
+    public string Base { get; set; } = "#10141C";   // window surface
+    public string Canvas { get; set; } = "#0B0F16"; // overview / diagram canvas
+    public string Text { get; set; } = "#F2F5FB";   // primary text
+    public string Accent { get; set; } = "#4F8CFF"; // accent
 }
 
 public sealed class WindowRulesConfig

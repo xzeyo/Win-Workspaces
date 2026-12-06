@@ -84,7 +84,11 @@ public partial class App : System.Windows.Application
 
     private List<string> ApplyConfiguration(AppConfig cfg)
     {
+        ThemeManager.SetCustomColors(cfg.CustomTheme.Base, cfg.CustomTheme.Canvas, cfg.CustomTheme.Text, cfg.CustomTheme.Accent);
         ThemeManager.ApplyToApplicationResources(cfg.Theme);
+        Surfaces.PanelAlpha = (int)Math.Round(Math.Clamp(cfg.PanelOpacity, 0, 100) * 2.55);
+        Surfaces.ScrimAlpha = (int)Math.Round(Math.Clamp(cfg.ScrimOpacity, 0, 100) * 2.55);
+        Surfaces.NotifyChanged();
         _engine.ApplyConfig(cfg);
         UpdateTrayAppearance();
         SyncPersistentBars();
@@ -393,6 +397,8 @@ public partial class App : System.Windows.Application
             Renderer = new ModernTrayMenuRenderer(CurrentTheme)
         };
 
+        _trayMenu.HandleCreated += (_, _) => ModernTrayMenuRenderer.ApplyRoundedCorners(_trayMenu.Handle);
+
         var headerItem = new Forms.ToolStripMenuItem("Workspaces v2.0")
         {
             Enabled = false,
@@ -409,6 +415,12 @@ public partial class App : System.Windows.Application
         _trayMenu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
         _trayMenu.Items.Add(new Forms.ToolStripSeparator());
         _trayMenu.Items.Add("Exit", null, (_, _) => Shutdown());
+
+        foreach (Forms.ToolStripItem item in _trayMenu.Items)
+        {
+            if (item is Forms.ToolStripMenuItem)
+                item.Padding = new Forms.Padding(8, 5, 8, 5);
+        }
 
         _trayIcon = new Forms.NotifyIcon
         {

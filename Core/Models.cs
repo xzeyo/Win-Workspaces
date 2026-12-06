@@ -59,14 +59,21 @@ public enum AppTheme
 {
     Midnight,
     CatppuccinMocha,
+    CatppuccinLatte,
     TokyoNight,
     Nord,
     Dracula,
     RosePine,
-    GruvboxDark,
     Everforest,
+    GruvboxDark,
+    OneDark,
+    GitHubDark,
+    SolarizedDark,
+    Kanagawa,
+    Synthwave84,
     Monochrome,
-    Light
+    Light,
+    Custom
 }
 
 public sealed record MonitorState(

@@ -9,6 +9,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using WpfPath = System.Windows.Shapes.Path;
 using WpfShape = System.Windows.Shapes.Shape;
+using WinForms = System.Windows.Forms;
 using System.Windows.Shell;
 using Workspaces.Core;
 
@@ -21,7 +22,7 @@ public sealed class SettingsWindow : Window
     private static readonly NavTabInfo[] Tabs =
     [
         new("General", VectorIcons.Sliders, "General", "Workspace behavior, monitor targeting, startup, and session restore"),
-        new("Appearance", VectorIcons.Palette, "Appearance", "Curated color themes and native Windows 11 blur backdrop"),
+        new("Appearance", VectorIcons.Palette, "Appearance", "Curated color themes, overlay translucency, and the native Windows 11 backdrop"),
         new("Animations", VectorIcons.Sparkles, "Animations", "Visual workspace switch transitions and timing"),
         new("OsdBar", VectorIcons.Dock, "OSD & Bar", "Interactive switch indicator positioning and floating monitor bar"),
         new("Monitors", VectorIcons.Monitors, "Monitors", "Visual display topology and per-monitor workspace controls"),
@@ -78,6 +79,8 @@ public sealed class SettingsWindow : Window
     private readonly Border _modeBadge;
     private readonly TextBlock _modeBadgeText;
     private readonly TextBlock _titleBarLabel;
+    private StackPanel? _captionPanel; // assigned in BuildShell; runtime-swapped by ApplyWindowBackdrop
+    private WpfPath? _maximizeIcon;
     private readonly Border _sidebarBorder;
     private readonly Border _contentHostBorder;
     private readonly Border _footerBar;
@@ -126,6 +129,18 @@ public sealed class SettingsWindow : Window
     private readonly TextBlock _animDurationBadgeText;
     private readonly Border _animDurationBadge;
 
+    private readonly Slider _panelOpacitySlider;
+    private readonly TextBlock _panelOpacityBadgeText;
+    private readonly Border _panelOpacityBadge;
+    private readonly Slider _scrimOpacitySlider;
+    private readonly TextBlock _scrimOpacityBadgeText;
+    private readonly Border _scrimOpacityBadge;
+    private readonly Slider _windowOpacitySlider;
+    private readonly TextBlock _windowOpacityBadgeText;
+    private readonly Border _windowOpacityBadge;
+    private int _windowOpacity;
+    private readonly List<Border> _surfacePresetPills = [];
+
     private readonly ToggleButton _showOsdToggle;
     private readonly ToggleButton _showBarToggle;
     private readonly ToggleButton _autoHideBarToggle;
@@ -149,6 +164,14 @@ public sealed class SettingsWindow : Window
     private readonly TextBox _pinnedProcsBox;
     private readonly TextBox _ignoredProcsBox;
 
+    // Custom theme editor
+    private StackPanel _customEditor = null!;
+    private Color _customBase;
+    private Color _customCanvas;
+    private Color _customText;
+    private Color _customAccent;
+    private readonly Dictionary<string, (Border Chip, TextBlock HexLabel)> _customChips = [];
+
     public SettingsWindow(ConfigManager configManager, MonitorManager monitors, Func<AppConfig, List<string>> onSaveAndApply)
     {
         _configManager = configManager;
@@ -167,6 +190,10 @@ public sealed class SettingsWindow : Window
         _selectedOsdPos = cfg.OsdPosition;
         _selectedOsdOrient = cfg.OsdOrientation;
         _selectedBarPos = cfg.PersistentBarPosition;
+        _customBase = ParseHexColor(cfg.CustomTheme.Base, Color.FromRgb(16, 20, 28));
+        _customCanvas = ParseHexColor(cfg.CustomTheme.Canvas, Color.FromRgb(11, 15, 22));
+        _customText = ParseHexColor(cfg.CustomTheme.Text, Color.FromRgb(242, 245, 251));
+        _customAccent = ParseHexColor(cfg.CustomTheme.Accent, Color.FromRgb(79, 140, 255));
         _theme = ThemeManager.GetPalette(_selectedTheme);
 
         Title = "Workspaces — Settings";
@@ -179,11 +206,11 @@ public sealed class SettingsWindow : Window
 
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
-            CaptionHeight = 44,
-            CornerRadius = new CornerRadius(10),
+            CaptionHeight = 40,
+            // CornerRadius left at 0: DWM rounds corners on Win11 — chrome rounding double-rounds and frays
             GlassFrameThickness = new Thickness(-1),
             ResizeBorderThickness = new Thickness(6),
-            UseAeroCaptionButtons = false
+            UseAeroCaptionButtons = true // DWM paints its own glyphs over the glass frame — use them, don't duplicate
         });
 
         TrySetWindowIcon();
@@ -221,6 +248,107 @@ public sealed class SettingsWindow : Window
         _animDurationSlider.ValueChanged += (_, e) =>
             _animDurationBadgeText.Text = $"{(int)Math.Round(e.NewValue)} ms";
 
+        _panelOpacitySlider = new Slider
+        {
+            Minimum = 30,
+            Maximum = 100,
+            Value = cfg.PanelOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _panelOpacityBadgeText = new TextBlock
+        {
+            Text = $"{cfg.PanelOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _panelOpacityBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _panelOpacityBadgeText
+        };
+        _panelOpacitySlider.ValueChanged += (_, e) =>
+        {
+            int pct = (int)Math.Round(e.NewValue);
+            _panelOpacityBadgeText.Text = $"{pct} %";
+            Surfaces.PanelAlpha = (int)Math.Round(pct * 2.55);
+            Surfaces.NotifyChanged();
+        };
+
+        _scrimOpacitySlider = new Slider
+        {
+            Minimum = 10,
+            Maximum = 100,
+            Value = cfg.ScrimOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _scrimOpacityBadgeText = new TextBlock
+        {
+            Text = $"{cfg.ScrimOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _scrimOpacityBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scrimOpacityBadgeText
+        };
+        _scrimOpacitySlider.ValueChanged += (_, e) =>
+        {
+            int pct = (int)Math.Round(e.NewValue);
+            _scrimOpacityBadgeText.Text = $"{pct} %";
+            Surfaces.ScrimAlpha = (int)Math.Round(pct * 2.55);
+            Surfaces.NotifyChanged();
+        };
+
+        _windowOpacity = cfg.WindowOpacity;
+        _windowOpacitySlider = new Slider
+        {
+            Minimum = 40,
+            Maximum = 100,
+            Value = cfg.WindowOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _windowOpacityBadgeText = new TextBlock
+        {
+            Text = $"{cfg.WindowOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _windowOpacityBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _windowOpacityBadgeText
+        };
+        _windowOpacitySlider.ValueChanged += (_, e) =>
+        {
+            int pct = (int)Math.Round(e.NewValue);
+            _windowOpacityBadgeText.Text = $"{pct} %";
+            _windowOpacity = pct;
+            ApplyWindowBackdrop();
+            ApplyThemeInPlace();
+        };
+
         _showOsdToggle = CreateToggleSwitch(cfg.ShowOsd);
         _showBarToggle = CreateToggleSwitch(cfg.ShowPersistentBar);
         _autoHideBarToggle = CreateToggleSwitch(cfg.AutoHidePersistentBar);
@@ -255,7 +383,7 @@ public sealed class SettingsWindow : Window
 
         // Shell elements
         _rootShell = new Grid();
-        _titleBar = new Border { Height = 44, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(16, 0, 6, 0) };
+        _titleBar = new Border { Height = 40, BorderThickness = new Thickness(0), Padding = new Thickness(16, 0, 6, 0) };
         _titleBarLabel = new TextBlock
         {
             Text = "Workspaces",
@@ -280,7 +408,11 @@ public sealed class SettingsWindow : Window
 
         _pageTitle = new TextBlock { FontSize = 23, FontWeight = FontWeights.SemiBold };
         _pageSubtitle = new TextBlock { FontSize = 12.5, Margin = new Thickness(0, 3, 0, 16) };
-        _pagePresenter = new ContentPresenter();
+        _pagePresenter = new ContentPresenter
+        {
+            MaxWidth = 680, // Win11-settings reading width, centered in the host
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
 
         _statusText = new TextBlock
         {
@@ -292,9 +424,9 @@ public sealed class SettingsWindow : Window
         _saveButton = CreateRoundedButton("Save & Apply", VectorIcons.Check);
         _saveButton.Click += (_, _) => SaveAndApply();
 
-        _sidebarBorder = new Border { Width = 212, BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(10, 14, 10, 12) };
+        _sidebarBorder = new Border { Width = 216, BorderThickness = new Thickness(0), Padding = new Thickness(10, 14, 10, 12) };
         _contentHostBorder = new Border { Padding = new Thickness(28, 20, 28, 12) };
-        _footerBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 11, 20, 12) };
+        _footerBar = new Border { BorderThickness = new Thickness(0), Padding = new Thickness(20, 11, 20, 12) };
 
         BuildPages();
         Content = BuildShell();
@@ -306,6 +438,16 @@ public sealed class SettingsWindow : Window
             _rootShell.Margin = WindowState == WindowState.Maximized
                 ? new Thickness(7)
                 : new Thickness(0);
+            if (_maximizeIcon is not null)
+                _maximizeIcon.Data = Geometry.Parse(WindowState == WindowState.Maximized ? VectorIcons.Restore : VectorIcons.Maximize);
+        };
+
+        Closed += (_, _) =>
+        {
+            // Revert any un-saved drag previews back to the stored config.
+            Surfaces.PanelAlpha = (int)Math.Round(Math.Clamp(_configManager.Current.PanelOpacity, 0, 100) * 2.55);
+            Surfaces.ScrimAlpha = (int)Math.Round(Math.Clamp(_configManager.Current.ScrimOpacity, 0, 100) * 2.55);
+            Surfaces.NotifyChanged();
         };
 
         SourceInitialized += (_, _) =>
@@ -332,41 +474,97 @@ public sealed class SettingsWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
 
-            int dark = _selectedTheme == AppTheme.Light ? 0 : 1;
+            var pal = ThemeManager.GetPalette(_selectedTheme);
+            int dark = pal.IsLight ? 0 : 1;
             NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
 
             int corner = NativeMethods.DWMWCP_ROUND;
             NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
 
-            int backdropType = _selectedBackdrop switch
-            {
-                WindowBackdrop.Acrylic => NativeMethods.DWMSBT_TRANSIENTWINDOW,
-                WindowBackdrop.Mica => NativeMethods.DWMSBT_MAINWINDOW,
-                WindowBackdrop.MicaAlt => NativeMethods.DWMSBT_TABBEDWINDOW,
-                _ => NativeMethods.DWMSBT_NONE
-            };
+            // Fully custom chrome, always: the glass frame is 0, so DWM never paints
+            // caption glyphs and our own bright buttons are the only chrome.
+            var chrome = WindowChrome.GetWindowChrome(this);
+            if (chrome is not null)
+                chrome.GlassFrameThickness = new Thickness(0);
 
-            if (backdropType != NativeMethods.DWMSBT_NONE)
+            // Translucency engine = accent policy (works on every Win10/11 build):
+            //   Acrylic  -> acrylic blur (blur + noise)
+            //   Mica     -> plain blur-behind (subtler, mica-like)
+            //   Mica Alt -> acrylic with a stronger tint
+            //   Solid    -> no blur, opaque fill
+            byte tint = (byte)Math.Clamp((int)Math.Round(_windowOpacity * 2.55), 0, 255);
+            switch (_selectedBackdrop)
             {
-                var margins = new NativeMethods.MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
-                NativeMethods.DwmExtendFrameIntoClientArea(hwnd, ref margins);
-
-                int hr = NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, sizeof(int));
-                if (hr == 0)
-                {
-                    if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is { } target)
-                        target.BackgroundColor = Colors.Transparent;
+                case WindowBackdrop.Acrylic:
+                    ApplyAccentBlur(hwnd, pal, NativeMethods.ACCENT_ENABLE_ACRYLICBLURBEHIND, tint);
                     _backdropActive = true;
-                }
+                    break;
+                case WindowBackdrop.Mica:
+                    ApplyAccentBlur(hwnd, pal, NativeMethods.ACCENT_ENABLE_BLURBEHIND, tint);
+                    _backdropActive = true;
+                    break;
+                case WindowBackdrop.MicaAlt:
+                    ApplyAccentBlur(hwnd, pal, NativeMethods.ACCENT_ENABLE_ACRYLICBLURBEHIND, (byte)Math.Min(255, tint + 24));
+                    _backdropActive = true;
+                    break;
+                default:
+                    DisableAccent(hwnd);
+                    break;
             }
-            else
-            {
-                NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, sizeof(int));
-            }
+
+            if (_backdropActive && HwndSource.FromHwnd(hwnd)?.CompositionTarget is { } target)
+                target.BackgroundColor = Colors.Transparent;
+
+            if (_captionPanel is not null)
+                _captionPanel.Visibility = Visibility.Visible;
         }
         catch
         {
             _backdropActive = false;
+            if (_captionPanel is not null)
+                _captionPanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void ToggleMaximize() =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private static uint AbgrColor(Color c) =>
+        ((uint)c.A << 24) | ((uint)c.B << 16) | ((uint)c.G << 8) | c.R;
+
+    private void ApplyAccentBlur(IntPtr hwnd, ThemePalette pal, int accentState, byte tintAlpha)
+    {
+        var policy = new NativeMethods.AccentPolicy
+        {
+            AccentState = accentState,
+            AccentFlags = 2,
+            GradientColor = AbgrColor(ThemePalette.WithAlpha(pal.WindowBg, tintAlpha))
+        };
+        SetAccentPolicy(hwnd, policy);
+    }
+
+    private static void DisableAccent(IntPtr hwnd)
+    {
+        SetAccentPolicy(hwnd, new NativeMethods.AccentPolicy { AccentState = NativeMethods.ACCENT_DISABLED, AccentFlags = 2 });
+    }
+
+    private static void SetAccentPolicy(IntPtr hwnd, NativeMethods.AccentPolicy policy)
+    {
+        var ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.AccentPolicy>());
+        try
+        {
+            System.Runtime.InteropServices.Marshal.StructureToPtr(policy, ptr, false);
+            var data = new NativeMethods.WindowCompositionAttributeData
+            {
+                Attribute = NativeMethods.WCA_ACCENT_POLICY,
+                Data = ptr,
+                SizeOfData = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.AccentPolicy>()
+            };
+            NativeMethods.SetWindowCompositionAttribute(hwnd, ref data);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
         }
     }
 
@@ -393,14 +591,21 @@ public sealed class SettingsWindow : Window
         leftTitle.Children.Add(_titleBarLabel);
         leftTitle.Children.Add(_modeBadge);
 
-        var captionPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Minimize, isClose: false, () => WindowState = WindowState.Minimized));
-        captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Close, isClose: true, Close));
+        // Caption buttons: DWM paints its own glyphs whenever the glass frame is
+        // extended, so there are two modes —
+        //   native (system backdrop ok): glass stays, DWM glyphs win, custom hidden;
+        //   fallback (accent acrylic / solid): glass goes to 0 → NO system glyphs →
+        //   we draw bright theme-colored buttons ourselves (ApplyWindowBackdrop swaps).
+        _captionPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Minimize, isClose: false, () => WindowState = WindowState.Minimized));
+        _captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Maximize, isClose: false, ToggleMaximize));
+        _maximizeIcon = _captionIcons[^1];
+        _captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Close, isClose: true, Close));
 
         Grid.SetColumn(leftTitle, 0);
-        Grid.SetColumn(captionPanel, 1);
+        Grid.SetColumn(_captionPanel, 1);
         titleGrid.Children.Add(leftTitle);
-        titleGrid.Children.Add(captionPanel);
+        titleGrid.Children.Add(_captionPanel);
         _titleBar.Child = titleGrid;
 
         // Left navigation rail
@@ -436,7 +641,7 @@ public sealed class SettingsWindow : Window
 
             var navItem = new Border
             {
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl + 2),
                 Padding = new Thickness(6, 9, 10, 9),
                 Margin = new Thickness(0, 0, 0, 3),
                 Cursor = Cursors.Hand,
@@ -463,7 +668,7 @@ public sealed class SettingsWindow : Window
         var sidebarDock = new DockPanel();
         var versionTag = new TextBlock
         {
-            Text = "Workspaces v2.0",
+            Text = "Workspaces v1.2",
             FontSize = 11,
             Margin = new Thickness(12, 8, 8, 2),
             HorizontalAlignment = HorizontalAlignment.Left
@@ -553,7 +758,7 @@ public sealed class SettingsWindow : Window
         {
             Width = 38,
             Height = 30,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
             Margin = new Thickness(2, 0, 2, 0),
             Background = Brushes.Transparent,
             Cursor = Cursors.Hand,
@@ -626,7 +831,15 @@ public sealed class SettingsWindow : Window
                 },
                 pillPadding: new Thickness(10, 5, 10, 5))));
 
-        var swatchGrid = new UniformGrid { Columns = 5, Margin = new Thickness(0, 8, 0, 2) };
+        var windowOpacityRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        windowOpacityRow.Children.Add(_windowOpacitySlider);
+        windowOpacityRow.Children.Add(_windowOpacityBadge);
+        appearance.Children.Add(CreateSettingCard(
+            "Window Opacity",
+            "How translucent the settings window itself is over the backdrop blur — Solid backdrop always stays opaque.",
+            windowOpacityRow));
+
+        var swatchGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 8, 0, 2) }; // 16 themes = clean 4×4
         foreach (var themeEnum in Enum.GetValues<AppTheme>())
         {
             var t = themeEnum;
@@ -724,7 +937,7 @@ public sealed class SettingsWindow : Window
             {
                 Margin = new Thickness(4),
                 Padding = new Thickness(8, 8, 8, 8),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(UiTokens.RadiusCard),
                 Cursor = Cursors.Hand,
                 Background = ThemePalette.Brush(pal.WindowBg),
                 BorderBrush = ThemePalette.Brush(pal.SurfaceBorder),
@@ -755,16 +968,33 @@ public sealed class SettingsWindow : Window
         themeBlock.Children.Add(themeDesc);
         themeBlock.Children.Add(swatchGrid);
 
+        // Custom theme editor — hidden until the Custom tile is selected.
+        _customEditor = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 12, 0, 2) };
+        BuildCustomEditor();
+        themeBlock.Children.Add(_customEditor);
+
         var themeCard = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 13, 16, 13),
+            Padding = new Thickness(18, 14, 18, 14),
             Margin = new Thickness(0, 0, 0, 10),
             Child = themeBlock
         };
         _settingCards.Add(themeCard);
         appearance.Children.Add(themeCard);
+
+        var surfacesCard = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(18, 14, 18, 14),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = BuildSurfacesPanel()
+        };
+        _settingCards.Add(surfacesCard);
+        appearance.Children.Add(surfacesCard);
+
         _pages["Appearance"] = appearance;
 
         // === 3. ANIMATIONS ===
@@ -784,7 +1014,7 @@ public sealed class SettingsWindow : Window
             {
                 Margin = new Thickness(4),
                 Padding = new Thickness(13, 11, 13, 11),
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(UiTokens.RadiusCard),
                 BorderThickness = new Thickness(1.5),
                 Cursor = Cursors.Hand,
                 Child = new StackPanel { Children = { icon, title, desc } }
@@ -811,9 +1041,9 @@ public sealed class SettingsWindow : Window
 
         var animWrapper = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 13, 16, 11),
+            Padding = new Thickness(18, 14, 18, 12),
             Margin = new Thickness(0, 0, 0, 10),
             Child = animHeaderBlock
         };
@@ -833,7 +1063,7 @@ public sealed class SettingsWindow : Window
             _secondaryLabels.Add(presetLabel);
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(10, 5, 10, 5),
                 Margin = new Thickness(0, 0, 8, 0),
@@ -868,7 +1098,7 @@ public sealed class SettingsWindow : Window
 
         _osdMonitorFrame = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
             BorderThickness = new Thickness(1.5),
             Padding = new Thickness(8),
             Child = posGrid
@@ -1031,9 +1261,9 @@ public sealed class SettingsWindow : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 13, 16, 14),
+            Padding = new Thickness(18, 14, 18, 14),
             Margin = new Thickness(0, 0, 0, 10),
             Child = new StackPanel { Children = { title, desc, _monitorsTopologyCanvasBorder } }
         };
@@ -1089,14 +1319,286 @@ public sealed class SettingsWindow : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 13, 16, 11),
+            Padding = new Thickness(18, 14, 18, 12),
             Margin = new Thickness(0, 0, 0, 10),
             Child = new StackPanel { Children = { title, desc, wrap } }
         };
         _settingCards.Add(card);
         return card;
+    }
+
+    private void BuildCustomEditor()
+    {
+        var head = new TextBlock
+        {
+            Text = "Custom Theme",
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold
+        };
+        var headDesc = new TextBlock
+        {
+            Text = "Pick your own colors — surfaces, borders, muted text and toggles derive automatically. Live preview everywhere.",
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 8)
+        };
+        _primaryLabels.Add(head);
+        _secondaryLabels.Add(headDesc);
+        _customEditor.Children.Add(head);
+        _customEditor.Children.Add(headDesc);
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        for (int i = 0; i < 4; i++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        AddCustomChipRow(grid, 0, "Background", _customBase, c =>
+        {
+            _customBase = c;
+            PushCustomTheme();
+        });
+        AddCustomChipRow(grid, 1, "Canvas", _customCanvas, c =>
+        {
+            _customCanvas = c;
+            PushCustomTheme();
+        });
+        AddCustomChipRow(grid, 2, "Text", _customText, c =>
+        {
+            _customText = c;
+            PushCustomTheme();
+        });
+        AddCustomChipRow(grid, 3, "Accent", _customAccent, c =>
+        {
+            _customAccent = c;
+            PushCustomTheme();
+        });
+
+        _customEditor.Children.Add(grid);
+
+        var note = new TextBlock
+        {
+            Text = "Saved with Save & Apply (config.json → CustomTheme).",
+            FontSize = 10.5,
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        _secondaryLabels.Add(note);
+        _customEditor.Children.Add(note);
+    }
+
+    private void AddCustomChipRow(Grid grid, int row, string label, Color initial, Action<Color> onPick)
+    {
+        var lbl = new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 4, 16, 4)
+        };
+        _secondaryLabels.Add(lbl);
+
+        var hexLabel = new TextBlock
+        {
+            Text = ToHex(initial),
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+
+        var chip = new Border
+        {
+            Width = 34,
+            Height = 24,
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.TextPrimary, 60)),
+            BorderThickness = new Thickness(1),
+            Background = ThemePalette.Brush(initial),
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _customChips[label] = (chip, hexLabel);
+        chip.MouseLeftButtonUp += (_, _) => PickCustomColor(label, onPick);
+
+        Grid.SetRow(lbl, row);
+        Grid.SetColumn(lbl, 0);
+        Grid.SetRow(chip, row);
+        Grid.SetColumn(chip, 1);
+        Grid.SetRow(hexLabel, row);
+        Grid.SetColumn(hexLabel, 2);
+        grid.Children.Add(lbl);
+        grid.Children.Add(chip);
+        grid.Children.Add(hexLabel);
+    }
+
+    private void PickCustomColor(string label, Action<Color> onPick)
+    {
+        Color current = Colors.White;
+        if (_customChips[label].Chip.Background is SolidColorBrush sb)
+            current = sb.Color;
+
+        using var dlg = new WinForms.ColorDialog
+        {
+            FullOpen = true,
+            Color = System.Drawing.Color.FromArgb(255, current.R, current.G, current.B)
+        };
+        if (dlg.ShowDialog(new WindowHandle(new WindowInteropHelper(this).Handle)) == WinForms.DialogResult.OK)
+        {
+            var c = Color.FromRgb(dlg.Color.R, dlg.Color.G, dlg.Color.B);
+            onPick(c);
+        }
+    }
+
+    private sealed class WindowHandle(IntPtr handle) : WinForms.IWin32Window
+    {
+        public IntPtr Handle { get; } = handle;
+    }
+
+    private void PushCustomTheme()
+    {
+        ThemeManager.SetCustomColors(ToHex(_customBase), ToHex(_customCanvas), ToHex(_customText), ToHex(_customAccent));
+        _theme = ThemeManager.GetPalette(_selectedTheme);
+        foreach (var (label, parts) in _customChips)
+        {
+            Color c = label switch
+            {
+                "Background" => _customBase,
+                "Canvas" => _customCanvas,
+                "Text" => _customText,
+                _ => _customAccent
+            };
+            parts.Chip.Background = ThemePalette.Brush(c);
+            parts.HexLabel.Text = ToHex(c);
+        }
+        ApplyWindowBackdrop();
+        ApplyThemeInPlace();
+    }
+
+    private static Color ParseHexColor(string? hex, Color fallback)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(hex) && ColorConverter.ConvertFromString(hex.Trim()) is Color c)
+                return c;
+        }
+        catch { }
+        return fallback;
+    }
+
+    private static string ToHex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+
+    private UIElement BuildSurfacesPanel()
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 4; i++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var panelLbl = new TextBlock
+        {
+            Text = "OSD & Bar Opacity",
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 20, 0)
+        };
+        _secondaryLabels.Add(panelLbl);
+
+        var panelRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        panelRow.Children.Add(_panelOpacitySlider);
+        panelRow.Children.Add(_panelOpacityBadge);
+
+        var panelPresets = CreateSurfacePresetRow(
+            new[] { ("Subtle", 45), ("Balanced", 70), ("Bold", 90), ("Solid", 100) },
+            v => _panelOpacitySlider.Value = v);
+
+        var scrimLbl = new TextBlock
+        {
+            Text = "Overview Dim",
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 18, 20, 0)
+        };
+        _secondaryLabels.Add(scrimLbl);
+
+        var scrimRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        scrimRow.Children.Add(_scrimOpacitySlider);
+        scrimRow.Children.Add(_scrimOpacityBadge);
+
+        var scrimPresets = CreateSurfacePresetRow(
+            new[] { ("Light", 30), ("Balanced", 60), ("Dark", 85) },
+            v => _scrimOpacitySlider.Value = v);
+
+        Grid.SetRow(panelLbl, 0);
+        Grid.SetColumn(panelLbl, 0);
+        Grid.SetRow(panelRow, 0);
+        Grid.SetColumn(panelRow, 1);
+        Grid.SetRow(panelPresets, 1);
+        Grid.SetColumn(panelPresets, 1);
+        Grid.SetRow(scrimLbl, 2);
+        Grid.SetColumn(scrimLbl, 0);
+        Grid.SetRow(scrimRow, 2);
+        Grid.SetColumn(scrimRow, 1);
+        Grid.SetRow(scrimPresets, 3);
+        Grid.SetColumn(scrimPresets, 1);
+
+        grid.Children.Add(panelLbl);
+        grid.Children.Add(panelRow);
+        grid.Children.Add(panelPresets);
+        grid.Children.Add(scrimLbl);
+        grid.Children.Add(scrimRow);
+        grid.Children.Add(scrimPresets);
+
+        var head = new StackPanel();
+        var title = new TextBlock { Text = "Overlay Surfaces", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
+        var desc = new TextBlock
+        {
+            Text = "How see-through the switch indicator, workspace bar, and overview are — lower shows more of your desktop. The bar previews live; OSD and overview pick it up on next show.",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 10)
+        };
+        _primaryLabels.Add(title);
+        _secondaryLabels.Add(desc);
+        head.Children.Add(title);
+        head.Children.Add(desc);
+        head.Children.Add(grid);
+        return head;
+    }
+
+    private UIElement CreateSurfacePresetRow((string Label, int Value)[] presets, Action<int> apply)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 2) };
+        foreach (var (label, value) in presets)
+        {
+            int target = value;
+            var txt = new TextBlock
+            {
+                Text = $"{label} · {value}%",
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium
+            };
+            _secondaryLabels.Add(txt);
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 4.5, 10, 4.5),
+                Margin = new Thickness(0, 0, 8, 0),
+                Cursor = Cursors.Hand,
+                Child = txt
+            };
+            pill.MouseLeftButtonUp += (_, _) => apply(target);
+            _surfacePresetPills.Add(pill);
+            row.Children.Add(pill);
+        }
+        return row;
     }
 
     private static void AppendProcessToBox(TextBox box, string procName)
@@ -1119,7 +1621,7 @@ public sealed class SettingsWindow : Window
         };
         var pill = new Border
         {
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
             Margin = new Thickness(3),
             Cursor = Cursors.Hand,
             BorderThickness = new Thickness(1),
@@ -1157,7 +1659,7 @@ public sealed class SettingsWindow : Window
             };
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 Padding = pad,
                 Margin = new Thickness(1.5, 0, 1.5, 0),
                 Cursor = Cursors.Hand,
@@ -1170,7 +1672,7 @@ public sealed class SettingsWindow : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl + 2),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(2.5),
             Child = panel
@@ -1326,27 +1828,24 @@ public sealed class SettingsWindow : Window
         var ctrlBorder = ThemePalette.Brush(_theme.ControlBorder);
         var secBtnBg = ThemePalette.Brush(_theme.SecondaryButtonBg);
 
-        if (_backdropActive)
-        {
-            byte baseAlpha = _selectedBackdrop == WindowBackdrop.Acrylic ? (byte)162 : (byte)195;
-            Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.WindowBg, baseAlpha));
-            _titleBar.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 135));
-            _sidebarBorder.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 118));
-            _footerBar.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 145));
-        }
-        else
-        {
-            Background = ThemePalette.Brush(_theme.WindowBg);
-            _titleBar.Background = ThemePalette.Brush(_theme.SurfaceBg);
-            _sidebarBorder.Background = ThemePalette.Brush(_theme.SurfaceBg);
-            _footerBar.Background = ThemePalette.Brush(_theme.SurfaceBg);
-        }
+        // One uniform surface under everything. Per-region alpha patches (different
+        // title bar / sidebar / footer tints) composite as tonal band artifacts over
+        // the backdrop — Win11 settings uses a single seamless plane instead.
+        byte windowFill = _selectedBackdrop == WindowBackdrop.Solid
+            ? (byte)255
+            : (byte)Math.Clamp((int)Math.Round(_windowOpacity * 2.55), 0, 255);
+        Background = _backdropActive
+            ? ThemePalette.Brush(ThemePalette.WithAlpha(_theme.WindowBg, windowFill))
+            : ThemePalette.Brush(_theme.WindowBg);
+        _titleBar.Background = Brushes.Transparent;
+        _sidebarBorder.Background = Brushes.Transparent;
+        _footerBar.Background = Brushes.Transparent;
 
         Foreground = primaryBrush;
-        _titleBar.BorderBrush = surfaceBorder;
+        _titleBar.BorderBrush = Brushes.Transparent;
         _titleBarLabel.Foreground = primaryBrush;
-        _sidebarBorder.BorderBrush = surfaceBorder;
-        _footerBar.BorderBrush = surfaceBorder;
+        _sidebarBorder.BorderBrush = Brushes.Transparent;
+        _footerBar.BorderBrush = Brushes.Transparent;
         _pageTitle.Foreground = primaryBrush;
         _pageSubtitle.Foreground = secondaryBrush;
         _statusText.Foreground = secondaryBrush;
@@ -1355,10 +1854,11 @@ public sealed class SettingsWindow : Window
             icon.Stroke = secondaryBrush;
 
         var cardFill = ThemePalette.Brush(_backdropActive ? ThemePalette.WithAlpha(_theme.CardBg, 178) : _theme.CardBg);
+        var cardEdge = Surfaces.EdgeBrush(_theme, strong: false);
         foreach (var card in _settingCards)
         {
             card.Background = cardFill;
-            card.BorderBrush = surfaceBorder;
+            card.BorderBrush = cardEdge;
         }
 
         foreach (var shell in _segmentedShells)
@@ -1381,12 +1881,19 @@ public sealed class SettingsWindow : Window
 
         _animDurationBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
         _animDurationBadgeText.Foreground = accentBrush;
+        _panelOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _panelOpacityBadgeText.Foreground = accentBrush;
+        _scrimOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _scrimOpacityBadgeText.Foreground = accentBrush;
 
-        foreach (var pill in _durationPresetPills.Concat(_runningAppChips))
+        foreach (var pill in _durationPresetPills.Concat(_runningAppChips).Concat(_surfacePresetPills))
         {
             pill.Background = ctrlBg;
             pill.BorderBrush = ctrlBorder;
         }
+
+        if (_customEditor is not null)
+            _customEditor.Visibility = _selectedTheme == AppTheme.Custom ? Visibility.Visible : Visibility.Collapsed;
 
         foreach (var h in _groupHeaders)
             h.Foreground = accentBrush;
@@ -1421,6 +1928,13 @@ public sealed class SettingsWindow : Window
         _saveButton.Foreground = accentTextBrush;
         _saveButton.Background = accentBrush;
         _saveButton.BorderBrush = accentBrush;
+        _saveButton.Effect = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            BlurRadius = 14,
+            ShadowDepth = 0,
+            Opacity = 0.35,
+            Color = _theme.Accent
+        };
 
         UpdateNavHighlights();
         UpdateAllSelectorsVisuals();
@@ -1467,10 +1981,10 @@ public sealed class SettingsWindow : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 13, 16, 13),
-            Margin = new Thickness(0, 0, 0, 9),
+            Padding = new Thickness(18, 14, 18, 14),
+            Margin = new Thickness(0, 0, 0, 10),
             Child = grid
         };
         _settingCards.Add(card);
@@ -1486,7 +2000,7 @@ public sealed class SettingsWindow : Window
         trackFactory.SetValue(HeightProperty, 24.0);
         trackFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(12));
         trackFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        trackFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(40, 160, 170, 190)));
+        trackFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(60, 160, 170, 190)));
         trackFactory.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush")
         {
             RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
@@ -1514,6 +2028,12 @@ public sealed class SettingsWindow : Window
             RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
         }, "Track"));
         checkedTrigger.Setters.Add(new Setter(HorizontalAlignmentProperty, HorizontalAlignment.Right, "Thumb"));
+        // Checked thumb must contrast with the accent track (Monochrome's near-white
+        // accent + hardcoded white thumb = invisible switch).
+        checkedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, new System.Windows.Data.Binding("Foreground")
+        {
+            RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
+        }, "Thumb"));
         template.Triggers.Add(checkedTrigger);
 
         var toggle = new ToggleButton
@@ -1542,6 +2062,16 @@ public sealed class SettingsWindow : Window
             WrapAround = _wrapAroundToggle.IsChecked ?? true,
             Theme = _selectedTheme,
             Backdrop = _selectedBackdrop,
+            WindowOpacity = (int)Math.Round(_windowOpacitySlider.Value),
+            CustomTheme = new CustomThemeConfig
+            {
+                Base = ToHex(_customBase),
+                Canvas = ToHex(_customCanvas),
+                Text = ToHex(_customText),
+                Accent = ToHex(_customAccent)
+            },
+            PanelOpacity = (int)Math.Round(_panelOpacitySlider.Value),
+            ScrimOpacity = (int)Math.Round(_scrimOpacitySlider.Value),
             ShowOsd = _showOsdToggle.IsChecked ?? true,
             OsdPosition = _selectedOsdPos,
             OsdOrientation = _selectedOsdOrient,
@@ -1606,6 +2136,14 @@ public sealed class SettingsWindow : Window
         _wrapAroundToggle.IsChecked = def.WrapAround;
         _selectedTheme = def.Theme;
         _selectedBackdrop = def.Backdrop;
+        _windowOpacitySlider.Value = def.WindowOpacity;
+        _customBase = ParseHexColor(def.CustomTheme.Base, Color.FromRgb(16, 20, 28));
+        _customCanvas = ParseHexColor(def.CustomTheme.Canvas, Color.FromRgb(11, 15, 22));
+        _customText = ParseHexColor(def.CustomTheme.Text, Color.FromRgb(242, 245, 251));
+        _customAccent = ParseHexColor(def.CustomTheme.Accent, Color.FromRgb(79, 140, 255));
+        ThemeManager.SetCustomColors(def.CustomTheme.Base, def.CustomTheme.Canvas, def.CustomTheme.Text, def.CustomTheme.Accent);
+        _panelOpacitySlider.Value = def.PanelOpacity;
+        _scrimOpacitySlider.Value = def.ScrimOpacity;
         _showOsdToggle.IsChecked = def.ShowOsd;
         _selectedOsdPos = def.OsdPosition;
         _selectedOsdOrient = def.OsdOrientation;
@@ -1742,7 +2280,7 @@ public sealed class SettingsWindow : Window
     {
         var template = new ControlTemplate(typeof(Button));
         var borderFactory = new FrameworkElementFactory(typeof(Border));
-        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(UiTokens.RadiusControl));
         borderFactory.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
         borderFactory.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
         borderFactory.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });

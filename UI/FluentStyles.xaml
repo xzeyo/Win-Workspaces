@@ -34,7 +34,7 @@
                     <Border Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="7"
+                            CornerRadius="8"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter/>
                     </Border>
@@ -151,7 +151,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="7"
+                            CornerRadius="8"
                             SnapsToDevicePixels="True">
                         <ScrollViewer x:Name="PART_ContentHost"
                                       Focusable="False"
@@ -185,7 +185,7 @@
                 <ControlTemplate TargetType="{x:Type ComboBoxItem}">
                     <Border x:Name="ItemBd"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="6"
+                            CornerRadius="8"
                             Margin="3,1.5"
                             Padding="{TemplateBinding Padding}">
                         <Grid>
@@ -239,7 +239,7 @@
                                             Background="{DynamicResource BrushControlBg}"
                                             BorderBrush="{DynamicResource BrushControlBorder}"
                                             BorderThickness="1"
-                                            CornerRadius="7">
+                                            CornerRadius="8">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
@@ -290,7 +290,7 @@
                                     Background="{DynamicResource BrushPopupBg}"
                                     BorderBrush="{DynamicResource BrushBorder}"
                                     BorderThickness="1"
-                                    CornerRadius="9"
+                                    CornerRadius="12"
                                     Padding="2,4"
                                     Margin="6,2,6,10">
                                 <Border.Effect>

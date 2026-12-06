@@ -58,7 +58,7 @@ public sealed class WorkspaceOsdWindow : Window
         _outerBorder = new Border
         {
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(UiTokens.RadiusFloat),
             Padding = new Thickness(12, 9, 12, 9),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -115,9 +115,9 @@ public sealed class WorkspaceOsdWindow : Window
             _ => position is OsdPosition.Left or OsdPosition.Right
         };
 
-        _outerBorder.Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBg, 240));
-        _outerBorder.BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, 120));
-        _outerBorder.CornerRadius = new CornerRadius(isVertical ? 12 : 14);
+        _outerBorder.Background = Surfaces.PanelBrush(theme);
+        _outerBorder.BorderBrush = Surfaces.EdgeBrush(theme);
+        _outerBorder.CornerRadius = new CornerRadius(isVertical ? 12 : UiTokens.RadiusFloat);
         _outerBorder.Padding = isVertical ? new Thickness(6, 8, 6, 8) : new Thickness(12, 9, 12, 9);
         _outerBorder.HorizontalAlignment = position switch
         {
@@ -208,6 +208,7 @@ public sealed class WorkspaceOsdWindow : Window
 
         _hideTimer.Start();
     }
+
 
     private void MakeClickThrough()
     {

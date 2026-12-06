@@ -72,7 +72,7 @@ public sealed class WorkspaceBarWindow : Window
         _outerBorder = new Border
         {
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(UiTokens.RadiusFloat),
             Padding = new Thickness(8, 5, 8, 5),
             Margin = new Thickness(10),
             RenderTransform = _slideTransform,
@@ -99,6 +99,9 @@ public sealed class WorkspaceBarWindow : Window
             if (_autoHide && _isRevealed)
                 AnimateHide();
         };
+
+
+        Surfaces.Changed += OnSurfacesChanged;
 
         SourceInitialized += (_, _) => SetNoActivateStyle();
         RebuildPills();
@@ -141,7 +144,17 @@ public sealed class WorkspaceBarWindow : Window
         Top = _position == BarPosition.Top
             ? monTop + 4
             : monBottom - barHeight - 4;
+
+        RefreshGlass();
     }
+
+    /// <summary>Translucent bar surface — the desktop shows through live, no capture.</summary>
+    private void RefreshGlass()
+    {
+        _outerBorder.Background = Surfaces.PanelBrush(_theme);
+    }
+
+    private void OnSurfacesChanged() => RefreshGlass();
 
     private void ApplyAutoHideMode()
     {
@@ -259,13 +272,14 @@ public sealed class WorkspaceBarWindow : Window
     {
         _hoverPollTimer.Stop();
         _hideDelayTimer.Stop();
+        Surfaces.Changed -= OnSurfacesChanged;
         base.OnClosed(e);
     }
 
     private void RebuildPills()
     {
-        _outerBorder.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 232));
-        _outerBorder.BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 115));
+        _outerBorder.Background = Surfaces.PanelBrush(_theme);
+        _outerBorder.BorderBrush = Surfaces.EdgeBrush(_theme);
 
         _pillsPanel.Children.Clear();
 
@@ -279,7 +293,7 @@ public sealed class WorkspaceBarWindow : Window
                 Width = isActive ? 32 : 24,
                 Height = 24,
                 Margin = new Thickness(2.5, 0, 2.5, 0),
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 Cursor = Cursors.Hand,
                 Background = ThemePalette.Brush(isActive ? _theme.Accent : _theme.PillInactive),
                 Effect = isActive
@@ -322,7 +336,7 @@ public sealed class WorkspaceBarWindow : Window
         {
             Width = 26,
             Height = 24,
-            CornerRadius = new CornerRadius(7),
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
             Cursor = Cursors.Hand,
             ToolTip = "Workspace Overview (Right-click bar for Settings)",
             Background = ThemePalette.Brush(_theme.PillInactive),
