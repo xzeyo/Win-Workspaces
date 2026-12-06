@@ -10,6 +10,7 @@ namespace Workspaces.UI;
 public sealed class SettingsWindow : Window
 {
     private readonly ConfigManager _configManager;
+    private readonly MonitorManager _monitors;
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
 
     private readonly ComboBox _modeCombo;
@@ -18,6 +19,8 @@ public sealed class SettingsWindow : Window
     private readonly CheckBox _wrapAroundCheck;
     private readonly CheckBox _showOsdCheck;
     private readonly CheckBox _startupCheck;
+
+    private readonly Dictionary<string, CheckBox> _monitorChecks = [];
 
     private readonly ComboBox _switchModCombo;
     private readonly ComboBox _moveModCombo;
@@ -43,20 +46,22 @@ public sealed class SettingsWindow : Window
         "Ctrl+Alt+Shift"
     ];
 
-    public SettingsWindow(ConfigManager configManager, Func<AppConfig, List<string>> onSaveAndApply)
+    public SettingsWindow(ConfigManager configManager, MonitorManager monitors, Func<AppConfig, List<string>> onSaveAndApply)
     {
         _configManager = configManager;
+        _monitors = monitors;
         _onSaveAndApply = onSaveAndApply;
 
         Title = "Workspaces Settings";
         Width = 490;
-        MaxHeight = 700;
+        MaxHeight = 720;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.FromRgb(18, 21, 28));
         Foreground = Brushes.White;
 
+        _monitors.Refresh();
         var cfg = configManager.Current;
 
         _modeCombo = CreateCombo(["Independent", "Global"], cfg.Mode.ToString());
@@ -66,6 +71,16 @@ public sealed class SettingsWindow : Window
         _wrapAroundCheck = CreateCheck("Wrap around when cycling Next / Previous workspace", cfg.WrapAround);
         _showOsdCheck = CreateCheck("Show workspace indicator (OSD) on switch", cfg.ShowOsd);
         _startupCheck = CreateCheck("Start automatically with Windows", StartupManager.IsEnabled() || cfg.StartWithWindows);
+
+        var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < _monitors.Monitors.Count; i++)
+        {
+            var m = _monitors.Monitors[i];
+            string primaryTag = m.IsPrimary ? " [Primary]" : "";
+            string orientation = m.Bounds.Height > m.Bounds.Width ? "Portrait" : "Landscape";
+            string label = $"Monitor {i + 1}{primaryTag} ({m.Bounds.Width}x{m.Bounds.Height}, {orientation})";
+            _monitorChecks[m.DeviceName] = CreateCheck(label, !disabledSet.Contains(m.DeviceName));
+        }
 
         _switchModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.SwitchModifier, editable: true);
         _moveModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.MoveModifier, editable: true);
@@ -114,6 +129,10 @@ public sealed class SettingsWindow : Window
         form.Children.Add(_showOsdCheck);
         form.Children.Add(_startupCheck);
 
+        form.Children.Add(CreateSectionHeader("Enabled Monitors (Uncheck to disable workspaces)"));
+        foreach (var check in _monitorChecks.Values)
+            form.Children.Add(check);
+
         form.Children.Add(CreateSectionHeader("Keybinds (Click box and press combo)"));
         form.Children.Add(CreateRow("Switch Workspace (+ 1..N)", _switchModCombo));
         form.Children.Add(CreateRow("Move Window (+ 1..N)", _moveModCombo));
@@ -136,7 +155,7 @@ public sealed class SettingsWindow : Window
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 570,
+            MaxHeight = 590,
             Content = form
         };
 
@@ -180,6 +199,11 @@ public sealed class SettingsWindow : Window
 
     private void SaveAndApply()
     {
+        var disabledMonitors = _monitorChecks
+            .Where(kv => kv.Value.IsChecked != true)
+            .Select(kv => kv.Key)
+            .ToList();
+
         var updated = new AppConfig
         {
             Mode = Enum.TryParse<WorkspaceMode>(_modeCombo.SelectedItem?.ToString(), out var m) ? m : WorkspaceMode.Independent,
@@ -188,6 +212,7 @@ public sealed class SettingsWindow : Window
             WrapAround = _wrapAroundCheck.IsChecked ?? true,
             ShowOsd = _showOsdCheck.IsChecked ?? true,
             StartWithWindows = _startupCheck.IsChecked ?? false,
+            DisabledMonitors = disabledMonitors,
             Keybinds = new KeybindConfig
             {
                 SwitchModifier = _switchModCombo.Text.Trim(),
@@ -232,6 +257,8 @@ public sealed class SettingsWindow : Window
         _wrapAroundCheck.IsChecked = def.WrapAround;
         _showOsdCheck.IsChecked = def.ShowOsd;
         _startupCheck.IsChecked = def.StartWithWindows;
+        foreach (var check in _monitorChecks.Values)
+            check.IsChecked = true;
         _switchModCombo.Text = def.Keybinds.SwitchModifier;
         _moveModCombo.Text = def.Keybinds.MoveModifier;
         _nextWsBox.Text = def.Keybinds.NextWorkspace;

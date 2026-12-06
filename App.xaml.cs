@@ -182,7 +182,7 @@ public partial class App : System.Windows.Application
                 return;
             }
 
-            _settingsWindow = new SettingsWindow(_config, updated =>
+            _settingsWindow = new SettingsWindow(_config, _monitors, updated =>
             {
                 _config.Save(updated, notify: false);
                 return ApplyConfiguration(updated);

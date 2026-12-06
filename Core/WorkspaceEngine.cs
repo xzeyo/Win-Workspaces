@@ -14,6 +14,7 @@ public sealed class WorkspaceEngine
 
     private HashSet<string> _ignoredProcesses = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _pinnedProcesses = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _disabledMonitors = new(StringComparer.OrdinalIgnoreCase);
 
     public WorkspaceMode Mode { get; set; } = WorkspaceMode.Independent;
     public MonitorTargetMode TargetMode { get; set; } = MonitorTargetMode.Cursor;
@@ -30,6 +31,15 @@ public sealed class WorkspaceEngine
         CaptureVisibleWindows();
     }
 
+    public bool IsMonitorDisabled(IntPtr monitorHandle)
+    {
+        if (_disabledMonitors.Count == 0)
+            return false;
+
+        var mon = _monitors.GetMonitorByHandle(monitorHandle);
+        return mon is not null && _disabledMonitors.Contains(mon.DeviceName);
+    }
+
     public void ApplyConfig(AppConfig config)
     {
         TargetMode = config.TargetMode;
@@ -44,7 +54,49 @@ public sealed class WorkspaceEngine
             config.Rules.PinnedProcesses.Select(NormalizeProcName).Where(s => s.Length > 0),
             StringComparer.OrdinalIgnoreCase);
 
-        // Immediately unhide any window that is now ignored or pinned
+        _disabledMonitors = new HashSet<string>(
+            config.DisabledMonitors.Where(s => !string.IsNullOrWhiteSpace(s)),
+            StringComparer.OrdinalIgnoreCase);
+
+        SyncMonitors();
+
+        // 1. Clamp active workspace per monitor if WorkspaceCount was reduced
+        foreach (var monHandle in _activeWorkspacePerMonitor.Keys.ToList())
+        {
+            if (_activeWorkspacePerMonitor[monHandle] > WorkspaceCount)
+                _activeWorkspacePerMonitor[monHandle] = WorkspaceCount;
+        }
+
+        // 2. Migrate any windows from removed workspaces (> WorkspaceCount) into the new last workspace,
+        //    and unhide all windows on disabled monitors or newly ignored/pinned apps.
+        foreach (var (hwnd, state) in _windowMap.ToList())
+        {
+            if (!NativeMethods.IsWindow(hwnd))
+            {
+                _windowMap.Remove(hwnd);
+                _hiddenWindows.Remove(hwnd);
+                _manualPinnedWindows.Remove(hwnd);
+                continue;
+            }
+
+            if (IsMonitorDisabled(state.Monitor))
+            {
+                if (_hiddenWindows.Remove(hwnd))
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+                _windowMap.Remove(hwnd);
+                continue;
+            }
+
+            if (state.Workspace > WorkspaceCount)
+            {
+                _windowMap[hwnd] = (state.Monitor, WorkspaceCount);
+                _activeWorkspacePerMonitor.TryAdd(state.Monitor, 1);
+
+                if (_activeWorkspacePerMonitor[state.Monitor] == WorkspaceCount && _hiddenWindows.Remove(hwnd))
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+            }
+        }
+
         foreach (var hwnd in _hiddenWindows.ToList())
         {
             if (!NativeMethods.IsWindow(hwnd))
@@ -101,7 +153,7 @@ public sealed class WorkspaceEngine
 
                 MoveWindowIntoMonitorWorkArea(hwnd, primary);
 
-                if (targetWs == primaryActiveWs || IsPinned(hwnd))
+                if (IsMonitorDisabled(primary.Handle) || targetWs == primaryActiveWs || IsPinned(hwnd))
                 {
                     if (_hiddenWindows.Remove(hwnd))
                         NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
@@ -129,6 +181,9 @@ public sealed class WorkspaceEngine
     {
         SyncMonitors();
         var activeMon = _monitors.GetActiveMonitor(TargetMode);
+        if (Mode == WorkspaceMode.Independent && IsMonitorDisabled(activeMon))
+            return;
+
         _activeWorkspacePerMonitor.TryAdd(activeMon, 1);
 
         int current = _activeWorkspacePerMonitor[activeMon];
@@ -162,6 +217,9 @@ public sealed class WorkspaceEngine
         {
             foreach (var mon in _monitors.Monitors)
             {
+                if (_disabledMonitors.Contains(mon.DeviceName))
+                    continue;
+
                 bool changed = SwitchMonitorWorkspace(mon.Handle, targetWorkspace, restoreFocus: mon.Handle == focusTargetMon);
                 if (changed || forceNotify)
                     WorkspaceSwitched?.Invoke(mon, targetWorkspace, WorkspaceCount, Mode);
@@ -169,6 +227,9 @@ public sealed class WorkspaceEngine
         }
         else
         {
+            if (IsMonitorDisabled(focusTargetMon))
+                return;
+
             SwitchMonitorWorkspace(focusTargetMon, targetWorkspace, restoreFocus: true);
             var monState = _monitors.GetMonitorByHandle(focusTargetMon);
             if (monState is not null)
@@ -189,6 +250,9 @@ public sealed class WorkspaceEngine
             return;
 
         var mon = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        if (IsMonitorDisabled(mon))
+            return;
+
         _activeWorkspacePerMonitor.TryAdd(mon, 1);
 
         if (NativeMethods.GetWindowRect(fg, out var rect))
@@ -244,10 +308,18 @@ public sealed class WorkspaceEngine
         if (wasMaximized)
             NativeMethods.ShowWindow(fg, NativeMethods.SW_MAXIMIZE);
 
-        _activeWorkspacePerMonitor.TryAdd(targetMon.Handle, 1);
-        int targetWs = _activeWorkspacePerMonitor[targetMon.Handle];
-        _windowMap[fg] = (targetMon.Handle, targetWs);
-        _lastFocusedPerWorkspace[(targetMon.Handle, targetWs)] = fg;
+        if (_disabledMonitors.Contains(targetMon.DeviceName))
+        {
+            _windowMap.Remove(fg);
+            _hiddenWindows.Remove(fg);
+        }
+        else
+        {
+            _activeWorkspacePerMonitor.TryAdd(targetMon.Handle, 1);
+            int targetWs = _activeWorkspacePerMonitor[targetMon.Handle];
+            _windowMap[fg] = (targetMon.Handle, targetWs);
+            _lastFocusedPerWorkspace[(targetMon.Handle, targetWs)] = fg;
+        }
 
         if (NativeMethods.GetWindowRect(fg, out var updatedRect))
             _lastKnownRects[fg] = updatedRect;
@@ -301,6 +373,9 @@ public sealed class WorkspaceEngine
         PruneClosedWindows();
 
         var activeMonHandle = _monitors.GetActiveMonitor(TargetMode);
+        if (IsMonitorDisabled(activeMonHandle))
+            return null;
+
         var monState = _monitors.GetMonitorByHandle(activeMonHandle);
         if (monState is null)
             return null;
@@ -357,7 +432,6 @@ public sealed class WorkspaceEngine
         if (previousWorkspace == targetWorkspace)
             return false;
 
-        // Save currently focused window for the outgoing workspace
         var fg = NativeMethods.GetForegroundWindow();
         if (fg != IntPtr.Zero && _windowMap.TryGetValue(fg, out var fgState)
             && fgState.Monitor == monitor && fgState.Workspace == previousWorkspace)
@@ -441,6 +515,9 @@ public sealed class WorkspaceEngine
     {
         foreach (var (hwnd, mon) in _tracker.GetVisibleManageableWindows(_ignoredProcesses))
         {
+            if (IsMonitorDisabled(mon))
+                continue;
+
             _activeWorkspacePerMonitor.TryAdd(mon, 1);
             int currentWs = _activeWorkspacePerMonitor[mon];
             _windowMap[hwnd] = (mon, currentWs);

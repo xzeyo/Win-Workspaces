@@ -8,12 +8,14 @@ public sealed class AppConfig
     public bool WrapAround { get; set; } = true;
     public bool ShowOsd { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
+    public List<string> DisabledMonitors { get; set; } = [];
     public KeybindConfig Keybinds { get; set; } = new();
     public WindowRulesConfig Rules { get; set; } = new();
 
     public void Normalize()
     {
         WorkspaceCount = Math.Clamp(WorkspaceCount, 2, 9);
+        DisabledMonitors ??= [];
         Keybinds ??= new KeybindConfig();
         Rules ??= new WindowRulesConfig();
 
