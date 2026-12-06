@@ -24,6 +24,13 @@ public sealed class WorkspaceEngine
         CaptureVisibleWindows();
     }
 
+    public void ApplyConfig(AppConfig config)
+    {
+        TargetMode = config.TargetMode;
+        WorkspaceCount = config.WorkspaceCount;
+        SetMode(config.Mode, notify: false);
+    }
+
     public void SyncMonitors()
     {
         _monitors.Refresh();
@@ -33,7 +40,7 @@ public sealed class WorkspaceEngine
         }
     }
 
-    public void SetMode(WorkspaceMode newMode)
+    public void SetMode(WorkspaceMode newMode, bool notify = true)
     {
         Mode = newMode;
         if (Mode == WorkspaceMode.Global)
@@ -41,7 +48,7 @@ public sealed class WorkspaceEngine
             SyncMonitors();
             var activeMon = _monitors.GetActiveMonitor(TargetMode);
             int targetWs = _activeWorkspacePerMonitor.GetValueOrDefault(activeMon, 1);
-            SwitchWorkspace(targetWs, forceNotify: true);
+            SwitchWorkspace(Math.Clamp(targetWs, 1, WorkspaceCount), forceNotify: notify);
         }
     }
 

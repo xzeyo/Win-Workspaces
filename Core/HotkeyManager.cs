@@ -30,6 +30,14 @@ public sealed class HotkeyManager : IDisposable
         return true;
     }
 
+    public void UnregisterAll()
+    {
+        foreach (var id in _callbacks.Keys)
+            NativeMethods.UnregisterHotKey(_source.Handle, id);
+
+        _callbacks.Clear();
+    }
+
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == NativeMethods.WM_HOTKEY && _callbacks.TryGetValue(wParam.ToInt32(), out var action))
@@ -42,10 +50,7 @@ public sealed class HotkeyManager : IDisposable
 
     public void Dispose()
     {
-        foreach (var id in _callbacks.Keys)
-            NativeMethods.UnregisterHotKey(_source.Handle, id);
-
-        _callbacks.Clear();
+        UnregisterAll();
         _source.RemoveHook(WndProc);
         _source.Dispose();
     }

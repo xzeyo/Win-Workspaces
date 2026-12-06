@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Workspaces.Core;
@@ -22,6 +23,13 @@ public sealed class WorkspaceOverviewWindow : Window
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
 
+        double scale = data.Monitor.DpiScale > 0 ? data.Monitor.DpiScale : 1.0;
+        double availW = data.Monitor.WorkArea.Width / scale;
+        double availH = data.Monitor.WorkArea.Height / scale;
+
+        MaxWidth = availW * 0.92;
+        MaxHeight = availH * 0.88;
+
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
@@ -34,47 +42,73 @@ public sealed class WorkspaceOverviewWindow : Window
                 Close();
         };
 
-        Content = BuildLayout(data);
+        Content = BuildLayout(data, availW, availH);
 
         Loaded += (_, _) =>
         {
-            double scale = data.Monitor.DpiScale > 0 ? data.Monitor.DpiScale : 1.0;
             double monLeft = data.Monitor.WorkArea.Left / scale;
             double monTop = data.Monitor.WorkArea.Top / scale;
-            double monWidth = data.Monitor.WorkArea.Width / scale;
-            double monHeight = data.Monitor.WorkArea.Height / scale;
 
-            Left = monLeft + (monWidth - ActualWidth) / 2.0;
-            Top = monTop + (monHeight - ActualHeight) / 2.0;
+            Left = monLeft + (availW - ActualWidth) / 2.0;
+            Top = monTop + (availH - ActualHeight) / 2.0;
             Activate();
         };
     }
 
-    private UIElement BuildLayout(WorkspaceOverviewData data)
+    private UIElement BuildLayout(WorkspaceOverviewData data, double availW, double availH)
     {
+        double monW = Math.Max(1, data.Monitor.Bounds.Width);
+        double monH = Math.Max(1, data.Monitor.Bounds.Height);
+        bool isPortrait = monH > monW;
+
+        int cols = isPortrait
+            ? (data.WorkspaceCount <= 2 ? 1 : 2)
+            : Math.Min(data.WorkspaceCount, data.WorkspaceCount <= 4 ? 4 : 3);
+        int rows = (int)Math.Ceiling(data.WorkspaceCount / (double)cols);
+
+        // Compute card preview dimensions so the entire grid fits cleanly inside the monitor
+        double maxGridW = (availW * 0.88) - 44;
+        double maxGridH = (availH * 0.82) - 80;
+
+        double cardOverheadW = 36;
+        double cardOverheadH = 62;
+
+        double maxPreviewW = Math.Max(110, (maxGridW / cols) - cardOverheadW);
+        double maxPreviewH = Math.Max(90, (maxGridH / rows) - cardOverheadH);
+
+        double aspect = monW / monH;
+        double previewW = Math.Min(maxPreviewW, isPortrait ? 200 : 250);
+        double previewH = previewW / aspect;
+
+        if (previewH > maxPreviewH)
+        {
+            previewH = maxPreviewH;
+            previewW = previewH * aspect;
+        }
+
+        previewW = Math.Clamp(previewW, 95, maxPreviewW);
+        previewH = Math.Clamp(previewH, 85, maxPreviewH);
+
         var root = new StackPanel { Orientation = Orientation.Vertical };
 
         var header = new TextBlock
         {
-            Text = $"Workspaces Overview  •  {(data.Mode == WorkspaceMode.Global ? "Global" : "Independent")}  (Click to switch, Esc to close)",
+            Text = $"Workspaces  •  {(data.Mode == WorkspaceMode.Global ? "Global" : "Independent")}  (Click to switch, Esc to close)",
             Foreground = new SolidColorBrush(Color.FromRgb(210, 218, 232)),
-            FontSize = 13,
+            FontSize = isPortrait ? 12 : 13,
             FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14)
+            Margin = new Thickness(0, 0, 0, 12)
         };
         root.Children.Add(header);
 
-        var cardsRow = new WrapPanel
+        var grid = new UniformGrid
         {
-            Orientation = Orientation.Horizontal,
+            Columns = cols,
             HorizontalAlignment = HorizontalAlignment.Center
         };
-
-        double monW = Math.Max(1, data.Monitor.Bounds.Width);
-        double monH = Math.Max(1, data.Monitor.Bounds.Height);
-        double previewW = 240;
-        double previewH = Math.Clamp(previewW * (monH / monW), 110, 180);
 
         for (int ws = 1; ws <= data.WorkspaceCount; ws++)
         {
@@ -97,10 +131,10 @@ public sealed class WorkspaceOverviewWindow : Window
                 double relW = win.Bounds.Width / monW;
                 double relH = win.Bounds.Height / monH;
 
-                double x = Math.Clamp(relX * previewW, 2, previewW - 24);
-                double y = Math.Clamp(relY * previewH, 2, previewH - 20);
-                double w = Math.Clamp(relW * previewW, 24, previewW - x - 2);
-                double h = Math.Clamp(relH * previewH, 20, previewH - y - 2);
+                double x = Math.Clamp(relX * previewW, 2, Math.Max(2, previewW - 22));
+                double y = Math.Clamp(relY * previewH, 2, Math.Max(2, previewH - 18));
+                double w = Math.Clamp(relW * previewW, 20, Math.Max(20, previewW - x - 2));
+                double h = Math.Clamp(relH * previewH, 18, Math.Max(18, previewH - y - 2));
 
                 var winContent = new StackPanel
                 {
@@ -111,16 +145,17 @@ public sealed class WorkspaceOverviewWindow : Window
 
                 if (win.Icon is not null)
                 {
+                    double iconSize = Math.Min(22, Math.Max(12, Math.Min(w, h) * 0.45));
                     winContent.Children.Add(new Image
                     {
                         Source = win.Icon,
-                        Width = Math.Min(22, Math.Max(14, Math.Min(w, h) * 0.45)),
-                        Height = Math.Min(22, Math.Max(14, Math.Min(w, h) * 0.45)),
+                        Width = iconSize,
+                        Height = iconSize,
                         HorizontalAlignment = HorizontalAlignment.Center
                     });
                 }
 
-                if (h >= 34 && !string.IsNullOrWhiteSpace(win.Title))
+                if (h >= 34 && w >= 42 && !string.IsNullOrWhiteSpace(win.Title))
                 {
                     winContent.Children.Add(new TextBlock
                     {
@@ -159,8 +194,8 @@ public sealed class WorkspaceOverviewWindow : Window
                     Foreground = new SolidColorBrush(Color.FromRgb(105, 114, 130)),
                     FontSize = 11
                 };
-                Canvas.SetLeft(emptyLabel, (previewW - 36) / 2);
-                Canvas.SetTop(emptyLabel, (previewH - 16) / 2);
+                Canvas.SetLeft(emptyLabel, Math.Max(4, (previewW - 36) / 2));
+                Canvas.SetTop(emptyLabel, Math.Max(4, (previewH - 16) / 2));
                 canvas.Children.Add(emptyLabel);
             }
 
@@ -180,13 +215,13 @@ public sealed class WorkspaceOverviewWindow : Window
                 FontSize = 12,
                 FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 8, 0, 0)
+                Margin = new Thickness(0, 7, 0, 0)
             });
 
             var card = new Border
             {
-                Margin = new Thickness(8),
-                Padding = new Thickness(10),
+                Margin = new Thickness(6),
+                Padding = new Thickness(9),
                 CornerRadius = new CornerRadius(10),
                 Cursor = Cursors.Hand,
                 Background = isActive
@@ -205,18 +240,24 @@ public sealed class WorkspaceOverviewWindow : Window
                 _onSelectWorkspace(wsIndex);
             };
 
-            cardsRow.Children.Add(card);
+            grid.Children.Add(card);
         }
 
-        root.Children.Add(cardsRow);
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = grid
+        };
+        root.Children.Add(scroller);
 
         return new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(235, 15, 18, 24)),
+            Background = new SolidColorBrush(Color.FromArgb(238, 15, 18, 24)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(18),
+            Padding = new Thickness(16),
             Child = root
         };
     }
