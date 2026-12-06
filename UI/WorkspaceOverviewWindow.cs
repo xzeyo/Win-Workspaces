@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using Workspaces.Core;
 
@@ -15,12 +16,18 @@ public sealed class WorkspaceOverviewWindow : Window
     private readonly ThemePalette _theme;
     private readonly double _availW;
     private readonly double _availH;
+    private int _workspaceCount;
 
-    public WorkspaceOverviewWindow(WorkspaceOverviewData data, ThemePalette theme, Action<int> onSelectWorkspace, Func<int, WorkspaceOverviewData?>? onSwapWithActive = null)
+    public WorkspaceOverviewWindow(
+        WorkspaceOverviewData data,
+        ThemePalette theme,
+        Action<int> onSelectWorkspace,
+        Func<int, WorkspaceOverviewData?>? onSwapWithActive = null)
     {
         _onSelectWorkspace = onSelectWorkspace;
         _onSwapWithActive = onSwapWithActive;
         _theme = theme;
+        _workspaceCount = data.WorkspaceCount;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -29,6 +36,7 @@ public sealed class WorkspaceOverviewWindow : Window
         ShowInTaskbar = false;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
+        FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
 
         double scale = data.Monitor.DpiScale > 0 ? data.Monitor.DpiScale : 1.0;
         double availW = data.Monitor.WorkArea.Width / scale;
@@ -42,7 +50,23 @@ public sealed class WorkspaceOverviewWindow : Window
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
+            {
                 Close();
+                return;
+            }
+
+            int num = e.Key switch
+            {
+                >= Key.D1 and <= Key.D9 => (e.Key - Key.D1) + 1,
+                >= Key.NumPad1 and <= Key.NumPad9 => (e.Key - Key.NumPad1) + 1,
+                _ => 0
+            };
+
+            if (num >= 1 && num <= _workspaceCount)
+            {
+                Close();
+                _onSelectWorkspace(num);
+            }
         };
 
         Deactivated += (_, _) =>
@@ -61,11 +85,24 @@ public sealed class WorkspaceOverviewWindow : Window
             Left = monLeft + (availW - ActualWidth) / 2.0;
             Top = monTop + (availH - ActualHeight) / 2.0;
             Activate();
+
+            if (Content is FrameworkElement fe)
+            {
+                var st = new ScaleTransform(0.95, 0.95);
+                fe.RenderTransformOrigin = new Point(0.5, 0.5);
+                fe.RenderTransform = st;
+                var dur = TimeSpan.FromMilliseconds(160);
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                fe.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease });
+                st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.95, 1.0, dur) { EasingFunction = ease });
+                st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.95, 1.0, dur) { EasingFunction = ease });
+            }
         };
     }
 
     private UIElement BuildLayout(WorkspaceOverviewData data, double availW, double availH)
     {
+        _workspaceCount = data.WorkspaceCount;
         double monW = Math.Max(1, data.Monitor.Bounds.Width);
         double monH = Math.Max(1, data.Monitor.Bounds.Height);
         bool isPortrait = monH > monW;
@@ -75,17 +112,17 @@ public sealed class WorkspaceOverviewWindow : Window
             : Math.Min(data.WorkspaceCount, data.WorkspaceCount <= 4 ? 4 : 3);
         int rows = (int)Math.Ceiling(data.WorkspaceCount / (double)cols);
 
-        double maxGridW = (availW * 0.88) - 44;
-        double maxGridH = (availH * 0.82) - 80;
+        double maxGridW = (availW * 0.88) - 48;
+        double maxGridH = (availH * 0.82) - 96;
 
-        double cardOverheadW = 36;
-        double cardOverheadH = 62;
+        double cardOverheadW = 38;
+        double cardOverheadH = 68;
 
-        double maxPreviewW = Math.Max(110, (maxGridW / cols) - cardOverheadW);
-        double maxPreviewH = Math.Max(90, (maxGridH / rows) - cardOverheadH);
+        double maxPreviewW = Math.Max(115, (maxGridW / cols) - cardOverheadW);
+        double maxPreviewH = Math.Max(92, (maxGridH / rows) - cardOverheadH);
 
         double aspect = monW / monH;
-        double previewW = Math.Min(maxPreviewW, isPortrait ? 200 : 250);
+        double previewW = Math.Min(maxPreviewW, isPortrait ? 205 : 260);
         double previewH = previewW / aspect;
 
         if (previewH > maxPreviewH)
@@ -94,23 +131,75 @@ public sealed class WorkspaceOverviewWindow : Window
             previewW = previewH * aspect;
         }
 
-        previewW = Math.Clamp(previewW, 95, maxPreviewW);
-        previewH = Math.Clamp(previewH, 85, maxPreviewH);
+        previewW = Math.Clamp(previewW, 98, maxPreviewW);
+        previewH = Math.Clamp(previewH, 86, maxPreviewH);
 
         var root = new StackPanel { Orientation = Orientation.Vertical };
 
-        var header = new TextBlock
+        // Header bar
+        var headerBar = new DockPanel { Margin = new Thickness(6, 0, 6, 14) };
+
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(VectorIcons.Create(VectorIcons.GridOverview, ThemePalette.Brush(_theme.Accent), size: 16, strokeThickness: 1.8));
+        titleStack.Children.Add(new TextBlock
         {
-            Text = $"Workspaces  •  {(data.Mode == WorkspaceMode.Global ? "Global" : "Independent")}  (Click: switch  •  Right-click: swap with active  •  Esc: close)",
-            Foreground = ThemePalette.Brush(_theme.TextSecondary),
-            FontSize = isPortrait ? 12 : 13,
+            Text = "Workspaces Overview",
+            Foreground = ThemePalette.Brush(_theme.TextPrimary),
+            FontSize = isPortrait ? 14 : 15.5,
             FontWeight = FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 12)
-        };
-        root.Children.Add(header);
+            Margin = new Thickness(9, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        titleStack.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 38)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = data.Mode == WorkspaceMode.Global ? "GLOBAL" : "INDEPENDENT",
+                Foreground = ThemePalette.Brush(_theme.Accent),
+                FontSize = 10,
+                FontWeight = FontWeights.Bold
+            }
+        });
+        DockPanel.SetDock(titleStack, Dock.Left);
+        headerBar.Children.Add(titleStack);
+
+        if (!isPortrait)
+        {
+            var hintText = new TextBlock
+            {
+                Text = "Click / 1–9: Switch   •   Right-click: Swap with active   •   Esc: Close",
+                Foreground = ThemePalette.Brush(_theme.TextMuted),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            headerBar.Children.Add(hintText);
+        }
+
+        root.Children.Add(headerBar);
+
+        if (isPortrait)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = "Click / 1–9: Switch  •  Right-click: Swap  •  Esc: Close",
+                Foreground = ThemePalette.Brush(_theme.TextMuted),
+                FontSize = 10.5,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, -6, 0, 10)
+            });
+        }
+
+        var canvasGradient = new LinearGradientBrush(
+            _theme.CanvasBg,
+            ThemePalette.Blend(_theme.CanvasBg, _theme.Accent, 0.08),
+            new Point(0, 0),
+            new Point(1, 1));
+        canvasGradient.Freeze();
 
         var grid = new UniformGrid
         {
@@ -128,7 +217,7 @@ public sealed class WorkspaceOverviewWindow : Window
             {
                 Width = previewW,
                 Height = previewH,
-                Background = ThemePalette.Brush(_theme.CanvasBg),
+                Background = canvasGradient,
                 ClipToBounds = true
             };
 
@@ -139,10 +228,25 @@ public sealed class WorkspaceOverviewWindow : Window
                 double relW = win.Bounds.Width / monW;
                 double relH = win.Bounds.Height / monH;
 
-                double x = Math.Clamp(relX * previewW, 2, Math.Max(2, previewW - 22));
-                double y = Math.Clamp(relY * previewH, 2, Math.Max(2, previewH - 18));
-                double w = Math.Clamp(relW * previewW, 20, Math.Max(20, previewW - x - 2));
-                double h = Math.Clamp(relH * previewH, 18, Math.Max(18, previewH - y - 2));
+                double x = Math.Clamp(relX * previewW, 3, Math.Max(3, previewW - 24));
+                double y = Math.Clamp(relY * previewH, 3, Math.Max(3, previewH - 20));
+                double w = Math.Clamp(relW * previewW, 22, Math.Max(22, previewW - x - 3));
+                double h = Math.Clamp(relH * previewH, 20, Math.Max(20, previewH - y - 3));
+
+                var winInner = new DockPanel();
+
+                // Tiny mini-window titlebar accent strip
+                if (h >= 28)
+                {
+                    var topStrip = new Border
+                    {
+                        Height = 4,
+                        CornerRadius = new CornerRadius(3, 3, 0, 0),
+                        Background = ThemePalette.Brush(ThemePalette.WithAlpha(win.IsPinned ? _theme.PinnedBorder : _theme.Accent, 90))
+                    };
+                    DockPanel.SetDock(topStrip, Dock.Top);
+                    winInner.Children.Add(topStrip);
+                }
 
                 var winContent = new StackPanel
                 {
@@ -153,7 +257,7 @@ public sealed class WorkspaceOverviewWindow : Window
 
                 if (win.Icon is not null)
                 {
-                    double iconSize = Math.Min(22, Math.Max(12, Math.Min(w, h) * 0.45));
+                    double iconSize = Math.Min(22, Math.Max(12, Math.Min(w, h) * 0.42));
                     winContent.Children.Add(new Image
                     {
                         Source = win.Icon,
@@ -163,30 +267,33 @@ public sealed class WorkspaceOverviewWindow : Window
                     });
                 }
 
-                if (h >= 34 && w >= 42 && !string.IsNullOrWhiteSpace(win.Title))
+                if (h >= 38 && w >= 46 && !string.IsNullOrWhiteSpace(win.Title))
                 {
                     winContent.Children.Add(new TextBlock
                     {
-                        Text = win.IsPinned ? $"[PIN] {win.Title}" : win.Title,
+                        Text = win.IsPinned ? $"PIN · {win.Title}" : win.Title,
                         Foreground = ThemePalette.Brush(win.IsPinned ? _theme.PinnedText : _theme.TextPrimary),
                         FontSize = 9,
+                        FontWeight = FontWeights.Medium,
                         TextTrimming = TextTrimming.CharacterEllipsis,
-                        MaxWidth = Math.Max(16, w - 8),
+                        MaxWidth = Math.Max(18, w - 10),
                         Margin = new Thickness(0, 2, 0, 0),
                         HorizontalAlignment = HorizontalAlignment.Center
                     });
                 }
 
+                winInner.Children.Add(winContent);
+
                 var winBox = new Border
                 {
                     Width = w,
                     Height = h,
-                    CornerRadius = new CornerRadius(4),
+                    CornerRadius = new CornerRadius(5),
                     Background = ThemePalette.Brush(win.IsPinned ? _theme.PinnedBg : _theme.WindowBoxBg),
                     BorderBrush = ThemePalette.Brush(win.IsPinned ? _theme.PinnedBorder : _theme.WindowBoxBorder),
                     BorderThickness = new Thickness(1),
                     ToolTip = win.IsPinned ? $"{win.Title} (Pinned)" : win.Title,
-                    Child = winContent
+                    Child = winInner
                 };
 
                 Canvas.SetLeft(winBox, x);
@@ -200,40 +307,64 @@ public sealed class WorkspaceOverviewWindow : Window
                 {
                     Text = "Empty",
                     Foreground = ThemePalette.Brush(_theme.TextMuted),
-                    FontSize = 11
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium
                 };
                 Canvas.SetLeft(emptyLabel, Math.Max(4, (previewW - 36) / 2));
                 Canvas.SetTop(emptyLabel, Math.Max(4, (previewH - 16) / 2));
                 canvas.Children.Add(emptyLabel);
             }
 
+            var cardFooter = new DockPanel { Margin = new Thickness(2, 8, 2, 0) };
+
+            var wsTitle = new TextBlock
+            {
+                Text = $"Workspace {ws}",
+                Foreground = ThemePalette.Brush(isActive ? _theme.Accent : _theme.TextPrimary),
+                FontSize = 12,
+                FontWeight = isActive ? FontWeights.Bold : FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(wsTitle, Dock.Left);
+            cardFooter.Children.Add(wsTitle);
+
+            var countBadge = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = ThemePalette.Brush(isActive
+                    ? ThemePalette.WithAlpha(_theme.Accent, 42)
+                    : _theme.PillInactive),
+                Child = new TextBlock
+                {
+                    Text = isActive ? $"ACTIVE · {windows.Count}" : $"{windows.Count} {(windows.Count == 1 ? "app" : "apps")}",
+                    Foreground = ThemePalette.Brush(isActive ? _theme.Accent : _theme.TextSecondary),
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold
+                }
+            };
+            cardFooter.Children.Add(countBadge);
+
             var cardBody = new StackPanel { Orientation = Orientation.Vertical };
             cardBody.Children.Add(new Border
             {
-                CornerRadius = new CornerRadius(6),
-                BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
+                CornerRadius = new CornerRadius(7),
+                BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 80)),
                 BorderThickness = new Thickness(1),
+                ClipToBounds = true,
                 Child = canvas
             });
-
-            cardBody.Children.Add(new TextBlock
-            {
-                Text = $"Workspace {ws}  ({windows.Count})",
-                Foreground = ThemePalette.Brush(isActive ? _theme.Accent : _theme.TextPrimary),
-                FontSize = 12,
-                FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 7, 0, 0)
-            });
+            cardBody.Children.Add(cardFooter);
 
             var card = new Border
             {
                 Margin = new Thickness(6),
-                Padding = new Thickness(9),
-                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10),
+                CornerRadius = new CornerRadius(12),
                 Cursor = Cursors.Hand,
                 Background = ThemePalette.Brush(isActive ? _theme.ActiveCardBg : _theme.CardBg),
-                BorderBrush = ThemePalette.Brush(isActive ? _theme.Accent : _theme.SurfaceBorder),
+                BorderBrush = ThemePalette.Brush(isActive ? _theme.Accent : ThemePalette.WithAlpha(_theme.SurfaceBorder, 90)),
                 BorderThickness = new Thickness(isActive ? 2 : 1),
                 Child = cardBody
             };
@@ -241,19 +372,24 @@ public sealed class WorkspaceOverviewWindow : Window
             card.MouseEnter += (_, _) =>
             {
                 if (!isActive)
+                {
                     card.BorderBrush = ThemePalette.Brush(_theme.Accent);
+                    card.Background = ThemePalette.Brush(ThemePalette.Blend(_theme.CardBg, _theme.Accent, 0.08));
+                }
             };
             card.MouseLeave += (_, _) =>
             {
                 if (!isActive)
-                    card.BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder);
+                {
+                    card.BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 90));
+                    card.Background = ThemePalette.Brush(_theme.CardBg);
+                }
             };
             card.MouseLeftButtonUp += (_, _) =>
             {
                 Close();
                 _onSelectWorkspace(wsIndex);
             };
-
             card.MouseRightButtonUp += (_, e) =>
             {
                 e.Handled = true;
@@ -278,17 +414,17 @@ public sealed class WorkspaceOverviewWindow : Window
 
         return new Border
         {
-            Background = ThemePalette.Brush(_theme.SurfaceBg),
-            BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
+            Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 242)),
+            BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 120)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(18),
-            Margin = new Thickness(14),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(20),
+            Margin = new Thickness(16),
             Effect = new DropShadowEffect
             {
-                BlurRadius = 26,
-                ShadowDepth = 6,
-                Opacity = 0.5,
+                BlurRadius = 30,
+                ShadowDepth = 8,
+                Opacity = 0.55,
                 Color = Colors.Black
             },
             Child = root

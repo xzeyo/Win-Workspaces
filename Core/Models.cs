@@ -59,10 +59,12 @@ public enum AppTheme
 {
     Midnight,
     CatppuccinMocha,
+    TokyoNight,
     Nord,
     Dracula,
+    RosePine,
     GruvboxDark,
-    TokyoNight,
+    Everforest,
     Monochrome,
     Light
 }

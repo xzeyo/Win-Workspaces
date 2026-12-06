@@ -59,6 +59,7 @@ public sealed class WorkspaceBarWindow : Window
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
+        FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
 
         _pillsPanel = new StackPanel
         {
@@ -71,15 +72,15 @@ public sealed class WorkspaceBarWindow : Window
         _outerBorder = new Border
         {
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(7, 5, 7, 5),
-            Margin = new Thickness(8),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(8, 5, 8, 5),
+            Margin = new Thickness(10),
             RenderTransform = _slideTransform,
             Effect = new DropShadowEffect
             {
-                BlurRadius = 14,
-                ShadowDepth = 3,
-                Opacity = 0.35,
+                BlurRadius = 18,
+                ShadowDepth = 4,
+                Opacity = 0.42,
                 Color = Colors.Black
             },
             Child = _pillsPanel
@@ -138,8 +139,8 @@ public sealed class WorkspaceBarWindow : Window
 
         Left = monLeft + (monWidth - barWidth) / 2.0;
         Top = _position == BarPosition.Top
-            ? monTop + 6
-            : monBottom - barHeight - 6;
+            ? monTop + 4
+            : monBottom - barHeight - 4;
     }
 
     private void ApplyAutoHideMode()
@@ -177,8 +178,8 @@ public sealed class WorkspaceBarWindow : Window
             return;
 
         double scale = _monitor.DpiScale > 0 ? _monitor.DpiScale : 1.0;
-        int estW = (int)Math.Round(Math.Max(140, ActualWidth > 0 ? ActualWidth : 180) * scale);
-        int estH = (int)Math.Round(Math.Max(44, ActualHeight > 0 ? ActualHeight : 48) * scale);
+        int estW = (int)Math.Round(Math.Max(140, ActualWidth > 0 ? ActualWidth : 190) * scale);
+        int estH = (int)Math.Round(Math.Max(46, ActualHeight > 0 ? ActualHeight : 50) * scale);
 
         int centerX = _monitor.WorkArea.Left + (_monitor.WorkArea.Width / 2);
         int padX = (int)Math.Round(48 * scale);
@@ -263,8 +264,8 @@ public sealed class WorkspaceBarWindow : Window
 
     private void RebuildPills()
     {
-        _outerBorder.Background = ThemePalette.Brush(_theme.SurfaceBg);
-        _outerBorder.BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder);
+        _outerBorder.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 232));
+        _outerBorder.BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 115));
 
         _pillsPanel.Children.Clear();
 
@@ -275,25 +276,36 @@ public sealed class WorkspaceBarWindow : Window
 
             var pill = new Border
             {
-                Width = isActive ? 30 : 24,
-                Height = 22,
+                Width = isActive ? 32 : 24,
+                Height = 24,
                 Margin = new Thickness(2.5, 0, 2.5, 0),
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = new CornerRadius(7),
                 Cursor = Cursors.Hand,
                 Background = ThemePalette.Brush(isActive ? _theme.Accent : _theme.PillInactive),
+                Effect = isActive
+                    ? new DropShadowEffect { BlurRadius = 8, ShadowDepth = 0, Opacity = 0.4, Color = _theme.Accent }
+                    : null,
                 Child = new TextBlock
                 {
                     Text = ws.ToString(),
                     Foreground = ThemePalette.Brush(isActive ? _theme.AccentText : _theme.TextPrimary),
                     FontSize = 11.5,
-                    FontWeight = isActive ? FontWeights.Bold : FontWeights.Normal,
+                    FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
 
-            pill.MouseEnter += (_, _) => { if (!isActive) pill.Opacity = 0.85; };
-            pill.MouseLeave += (_, _) => { pill.Opacity = 1.0; };
+            pill.MouseEnter += (_, _) =>
+            {
+                if (!isActive)
+                    pill.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
+            };
+            pill.MouseLeave += (_, _) =>
+            {
+                if (!isActive)
+                    pill.Background = ThemePalette.Brush(_theme.PillInactive);
+            };
             pill.MouseLeftButtonUp += (_, _) => _onSelectWorkspace(_monitor.Handle, ws);
             _pillsPanel.Children.Add(pill);
         }
@@ -302,27 +314,22 @@ public sealed class WorkspaceBarWindow : Window
         {
             Width = 1,
             Height = 14,
-            Margin = new Thickness(5, 0, 5, 0),
-            Background = ThemePalette.Brush(_theme.SurfaceBorder)
+            Margin = new Thickness(6, 0, 6, 0),
+            Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 110))
         });
 
         var overviewBtn = new Border
         {
-            Width = 24,
-            Height = 22,
-            CornerRadius = new CornerRadius(6),
+            Width = 26,
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
             Cursor = Cursors.Hand,
             ToolTip = "Workspace Overview (Right-click bar for Settings)",
             Background = ThemePalette.Brush(_theme.PillInactive),
-            Child = new TextBlock
-            {
-                Text = "⊞",
-                Foreground = ThemePalette.Brush(_theme.TextSecondary),
-                FontSize = 12,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Child = VectorIcons.Create(VectorIcons.GridOverview, ThemePalette.Brush(_theme.TextSecondary), size: 12, strokeThickness: 1.5)
         };
+        overviewBtn.MouseEnter += (_, _) => overviewBtn.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
+        overviewBtn.MouseLeave += (_, _) => overviewBtn.Background = ThemePalette.Brush(_theme.PillInactive);
         overviewBtn.MouseLeftButtonUp += (_, _) => _onOpenOverview(_monitor.Handle);
         _pillsPanel.Children.Add(overviewBtn);
     }

@@ -16,6 +16,7 @@ public partial class App : System.Windows.Application
     private WorkspaceEngine _engine = null!;
     private HotkeyManager _hotkeys = null!;
     private Forms.NotifyIcon _trayIcon = null!;
+    private Forms.ContextMenuStrip _trayMenu = null!;
     private Icon? _customTrayIcon;
 
     private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
@@ -36,6 +37,8 @@ public partial class App : System.Windows.Application
         _tracker = new WindowTracker();
         _engine = new WorkspaceEngine(_monitors, _tracker);
         _hotkeys = new HotkeyManager();
+
+        ThemeManager.ApplyToApplicationResources(_config.Current.Theme);
 
         _engine.BeforeWorkspaceSwitch += OnBeforeWorkspaceSwitch;
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
@@ -81,8 +84,9 @@ public partial class App : System.Windows.Application
 
     private List<string> ApplyConfiguration(AppConfig cfg)
     {
+        ThemeManager.ApplyToApplicationResources(cfg.Theme);
         _engine.ApplyConfig(cfg);
-        UpdateTrayTooltip();
+        UpdateTrayAppearance();
         SyncPersistentBars();
         return RegisterConfiguredHotkeys(cfg);
     }
@@ -228,7 +232,6 @@ public partial class App : System.Windows.Application
             warnings.Add($"Invalid move modifier '{cfg.Keybinds.MoveModifier}'");
         }
 
-
         if (HotkeyParser.TryParseModifiers(cfg.Keybinds.SwapModifier, out uint swapMod))
         {
             for (int i = 1; i <= cfg.WorkspaceCount; i++)
@@ -352,7 +355,7 @@ public partial class App : System.Windows.Application
         _config.Current.Mode = nextMode;
         _config.Save(_config.Current, notify: false);
         _engine.SetMode(nextMode);
-        UpdateTrayTooltip();
+        UpdateTrayAppearance();
         _trayIcon.ShowBalloonTip(1500, "Workspaces", $"Mode: {nextMode}", Forms.ToolTipIcon.Info);
     }
 
@@ -368,45 +371,50 @@ public partial class App : System.Windows.Application
                 return _customTrayIcon;
             }
         }
-        catch
-        {
-            // Fallback to default icon
-        }
+        catch { }
         return SystemIcons.Application;
     }
 
-    private void UpdateTrayTooltip()
+    private void UpdateTrayAppearance()
     {
         if (_trayIcon is not null)
             _trayIcon.Text = $"Workspaces — {_engine.Mode}";
+        if (_trayMenu is not null)
+            _trayMenu.Renderer = new ModernTrayMenuRenderer(CurrentTheme);
     }
 
     private void SetupTrayIcon()
     {
-        var menu = new Forms.ContextMenuStrip();
+        _trayMenu = new Forms.ContextMenuStrip
+        {
+            ShowImageMargin = false,
+            Font = new Font("Segoe UI", 9.5f),
+            Padding = new Forms.Padding(2, 4, 2, 4),
+            Renderer = new ModernTrayMenuRenderer(CurrentTheme)
+        };
 
-        var headerItem = new Forms.ToolStripMenuItem("Workspaces")
+        var headerItem = new Forms.ToolStripMenuItem("Workspaces v2.0")
         {
             Enabled = false,
-            Font = new Font(menu.Font, System.Drawing.FontStyle.Bold)
+            Font = new Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold)
         };
-        menu.Items.Add(headerItem);
-        menu.Items.Add(new Forms.ToolStripSeparator());
+        _trayMenu.Items.Add(headerItem);
+        _trayMenu.Items.Add(new Forms.ToolStripSeparator());
 
-        menu.Items.Add("Workspace Overview", null, (_, _) => ToggleOverview());
-        menu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
-        menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
-        menu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
-        menu.Items.Add("Save Session Now", null, (_, _) => SaveSessionManual());
-        menu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => Shutdown());
+        _trayMenu.Items.Add("Workspace Overview", null, (_, _) => ToggleOverview());
+        _trayMenu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
+        _trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
+        _trayMenu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
+        _trayMenu.Items.Add("Save Session Now", null, (_, _) => SaveSessionManual());
+        _trayMenu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
+        _trayMenu.Items.Add(new Forms.ToolStripSeparator());
+        _trayMenu.Items.Add("Exit", null, (_, _) => Shutdown());
 
         _trayIcon = new Forms.NotifyIcon
         {
             Icon = LoadAppIcon(),
             Text = $"Workspaces — {_engine.Mode}",
-            ContextMenuStrip = menu,
+            ContextMenuStrip = _trayMenu,
             Visible = true
         };
         _trayIcon.DoubleClick += (_, _) => OpenSettings();

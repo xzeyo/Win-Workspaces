@@ -7,23 +7,26 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using WpfPath = System.Windows.Shapes.Path;
+using WpfShape = System.Windows.Shapes.Shape;
+using System.Windows.Shell;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
 
 public sealed class SettingsWindow : Window
 {
-    private sealed record NavTabInfo(string Key, string Icon, string Title, string Subtitle);
+    private sealed record NavTabInfo(string Key, string IconPath, string Title, string Subtitle);
 
     private static readonly NavTabInfo[] Tabs =
     [
-        new("General", "⚙", "General", "Workspace mode, count, startup, and session restore"),
-        new("Appearance", "🎨", "Appearance", "Color themes and Windows 11 blur backdrop"),
-        new("Animations", "✨", "Animations", "Workspace switch transitions and speed"),
-        new("OsdBar", "▣", "OSD & Bar", "Switch indicator placement and persistent monitor bar"),
-        new("Monitors", "🖥", "Monitors", "Enable or disable workspaces per display"),
-        new("Keybinds", "⌨", "Keybinds", "Customize global hotkeys for switching, moving, and swapping"),
-        new("Rules", "📌", "App Rules", "Always-pinned and ignored process lists")
+        new("General", VectorIcons.Sliders, "General", "Workspace behavior, monitor targeting, startup, and session restore"),
+        new("Appearance", VectorIcons.Palette, "Appearance", "Curated color themes and native Windows 11 blur backdrop"),
+        new("Animations", VectorIcons.Sparkles, "Animations", "Visual workspace switch transitions and timing"),
+        new("OsdBar", VectorIcons.Dock, "OSD & Bar", "Interactive switch indicator positioning and floating monitor bar"),
+        new("Monitors", VectorIcons.Monitors, "Monitors", "Visual display topology and per-monitor workspace controls"),
+        new("Keybinds", VectorIcons.Keyboard, "Keybinds", "Global keyboard shortcuts for switching, moving, and swapping"),
+        new("Rules", VectorIcons.Pin, "App Rules", "Always-pinned and ignored applications")
     ];
 
     private static readonly string[] ModifierPresets =
@@ -32,61 +35,100 @@ public sealed class SettingsWindow : Window
         "Ctrl+Alt",
         "Alt+Shift",
         "Ctrl+Shift",
-        "Ctrl+Alt+Shift"
+        "Ctrl+Alt+Shift",
+        "Win+Alt",
+        "Ctrl+Win"
+    ];
+
+    private sealed record AnimCardMeta(SwitchAnimationStyle Style, string Title, string Desc, string IconPath);
+
+    private static readonly AnimCardMeta[] AnimCards =
+    [
+        new(SwitchAnimationStyle.Slide, "Slide Horizontal", "Classic left / right sweep", VectorIcons.SlideH),
+        new(SwitchAnimationStyle.SlideVertical, "Slide Vertical", "Smooth up / down sweep", VectorIcons.SlideV),
+        new(SwitchAnimationStyle.SlideAuto, "Smart Auto", "Horizontal on wide, vertical on portrait", VectorIcons.Monitors),
+        new(SwitchAnimationStyle.SlideZoom, "Slide + Zoom", "Directional slide with subtle depth", VectorIcons.Sparkles),
+        new(SwitchAnimationStyle.Zoom, "Depth Zoom", "Subtle zoom-out crossfade", VectorIcons.ZoomOut),
+        new(SwitchAnimationStyle.Fade, "Soft Fade", "Clean opacity dissolve", VectorIcons.Fade),
+        new(SwitchAnimationStyle.None, "Instant", "Zero delay, no capture", VectorIcons.Instant)
     ];
 
     private readonly ConfigManager _configManager;
     private readonly MonitorManager _monitors;
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
 
+    // Live editable state
+    private WorkspaceMode _selectedMode;
+    private MonitorTargetMode _selectedTarget;
+    private int _selectedWorkspaceCount;
     private AppTheme _selectedTheme;
     private WindowBackdrop _selectedBackdrop;
+    private SwitchAnimationStyle _selectedAnimStyle;
+    private OsdPosition _selectedOsdPos;
+    private OsdOrientation _selectedOsdOrient;
+    private BarPosition _selectedBarPos;
+
     private ThemePalette _theme;
     private bool _backdropActive;
     private string _activeTabKey = "General";
 
-    // Shell elements for in-place re-theming
+    // Shell references for in-place re-theming
+    private readonly Grid _rootShell;
+    private readonly Border _titleBar;
+    private readonly Border _modeBadge;
+    private readonly TextBlock _modeBadgeText;
+    private readonly TextBlock _titleBarLabel;
     private readonly Border _sidebarBorder;
     private readonly Border _contentHostBorder;
     private readonly Border _footerBar;
-    private readonly TextBlock _brandTitle;
-    private readonly TextBlock _brandVersion;
     private readonly TextBlock _pageTitle;
     private readonly TextBlock _pageSubtitle;
     private readonly ContentPresenter _pagePresenter;
     private readonly TextBlock _statusText;
     private readonly Button _saveButton;
     private readonly List<Button> _secondaryButtons = [];
+    private readonly List<WpfPath> _captionIcons = [];
 
-    private readonly Dictionary<string, (Border Container, Border Indicator, TextBlock Icon, TextBlock Label)> _navButtons = [];
+    private readonly Dictionary<string, (Border Container, Border Indicator, WpfPath Icon, TextBlock Label)> _navButtons = [];
     private readonly Dictionary<string, UIElement> _pages = [];
 
     // Setting card elements for in-place theming
     private readonly List<Border> _settingCards = [];
     private readonly List<TextBlock> _primaryLabels = [];
     private readonly List<TextBlock> _secondaryLabels = [];
+    private readonly List<TextBlock> _groupHeaders = [];
     private readonly List<ToggleButton> _toggleSwitches = [];
-    private readonly Dictionary<AppTheme, Border> _themeSwatches = [];
+    private readonly List<Border> _segmentedShells = [];
+
+    // Interactive selector groups
+    private readonly Dictionary<WorkspaceMode, (Border Pill, TextBlock Label)> _modePills = [];
+    private readonly Dictionary<MonitorTargetMode, (Border Pill, TextBlock Label)> _targetPills = [];
+    private readonly Dictionary<int, (Border Pill, TextBlock Label)> _countPills = [];
+    private readonly Dictionary<WindowBackdrop, (Border Pill, TextBlock Label)> _backdropPills = [];
+    private readonly Dictionary<AppTheme, (Border Card, Border CheckBadge)> _themeSwatches = [];
+    private readonly Dictionary<SwitchAnimationStyle, (Border Card, WpfPath Icon, TextBlock Title, TextBlock Desc)> _animCardMap = [];
+    private readonly Dictionary<OsdPosition, (Border Pill, TextBlock Label)> _osdPosButtons = [];
+    private readonly Dictionary<OsdOrientation, (Border Pill, TextBlock Label)> _osdOrientPills = [];
+    private readonly Dictionary<BarPosition, (Border Pill, TextBlock Label)> _barPosPills = [];
+    private readonly Dictionary<string, (Border Box, TextBlock Title, TextBlock Sub)> _monitorDiagramBoxes = [];
+    private readonly List<Border> _durationPresetPills = [];
+    private readonly List<Border> _runningAppChips = [];
+
+    private Border? _osdMonitorFrame;
+    private Border? _monitorsTopologyCanvasBorder;
 
     // Controls
-    private readonly ComboBox _modeCombo;
-    private readonly ComboBox _targetCombo;
-    private readonly ComboBox _countCombo;
     private readonly ToggleButton _wrapAroundToggle;
     private readonly ToggleButton _startupToggle;
     private readonly ToggleButton _saveSessionToggle;
 
-    private readonly ComboBox _backdropCombo;
-
-    private readonly ComboBox _animStyleCombo;
-    private readonly ComboBox _animDurationCombo;
+    private readonly Slider _animDurationSlider;
+    private readonly TextBlock _animDurationBadgeText;
+    private readonly Border _animDurationBadge;
 
     private readonly ToggleButton _showOsdToggle;
-    private readonly ComboBox _osdPosCombo;
-    private readonly ComboBox _osdOrientCombo;
     private readonly ToggleButton _showBarToggle;
     private readonly ToggleButton _autoHideBarToggle;
-    private readonly ComboBox _barPosCombo;
 
     private readonly Dictionary<string, ToggleButton> _monitorToggles = [];
 
@@ -115,47 +157,88 @@ public sealed class SettingsWindow : Window
 
         _monitors.Refresh();
         var cfg = configManager.Current;
+
+        _selectedMode = cfg.Mode;
+        _selectedTarget = cfg.TargetMode;
+        _selectedWorkspaceCount = cfg.WorkspaceCount;
         _selectedTheme = cfg.Theme;
         _selectedBackdrop = cfg.Backdrop;
+        _selectedAnimStyle = cfg.AnimationStyle;
+        _selectedOsdPos = cfg.OsdPosition;
+        _selectedOsdOrient = cfg.OsdOrientation;
+        _selectedBarPos = cfg.PersistentBarPosition;
         _theme = ThemeManager.GetPalette(_selectedTheme);
 
         Title = "Workspaces — Settings";
-        Width = 860;
-        Height = 620;
-        MinWidth = 720;
-        MinHeight = 520;
+        Width = 920;
+        Height = 650;
+        MinWidth = 780;
+        MinHeight = 540;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
 
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 44,
+            CornerRadius = new CornerRadius(10),
+            GlassFrameThickness = new Thickness(-1),
+            ResizeBorderThickness = new Thickness(6),
+            UseAeroCaptionButtons = false
+        });
+
         TrySetWindowIcon();
 
-        // Initialize all controls
-        _modeCombo = CreateCombo(["Independent", "Global"], cfg.Mode.ToString());
-        _targetCombo = CreateCombo(["Cursor", "FocusedWindow"], cfg.TargetMode.ToString());
-        _countCombo = CreateCombo(["2", "3", "4", "5", "6", "7", "8", "9"], cfg.WorkspaceCount.ToString());
+        // Controls
         _wrapAroundToggle = CreateToggleSwitch(cfg.WrapAround);
         _startupToggle = CreateToggleSwitch(StartupManager.IsEnabled() || cfg.StartWithWindows);
         _saveSessionToggle = CreateToggleSwitch(cfg.SaveAndRestoreSession);
 
-        _backdropCombo = CreateCombo(Enum.GetNames<WindowBackdrop>(), cfg.Backdrop.ToString());
-
-        _animStyleCombo = CreateCombo(Enum.GetNames<SwitchAnimationStyle>(), cfg.AnimationStyle.ToString());
-        _animDurationCombo = CreateCombo(["80", "120", "160", "180", "240", "320", "450"], cfg.AnimationDurationMs.ToString(), editable: true);
+        _animDurationSlider = new Slider
+        {
+            Minimum = 60,
+            Maximum = 600,
+            Value = cfg.AnimationDurationMs,
+            TickFrequency = 20,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _animDurationBadgeText = new TextBlock
+        {
+            Text = $"{cfg.AnimationDurationMs} ms",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _animDurationBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _animDurationBadgeText
+        };
+        _animDurationSlider.ValueChanged += (_, e) =>
+            _animDurationBadgeText.Text = $"{(int)Math.Round(e.NewValue)} ms";
 
         _showOsdToggle = CreateToggleSwitch(cfg.ShowOsd);
-        _osdPosCombo = CreateCombo(Enum.GetNames<OsdPosition>(), cfg.OsdPosition.ToString());
-        _osdOrientCombo = CreateCombo(Enum.GetNames<OsdOrientation>(), cfg.OsdOrientation.ToString());
         _showBarToggle = CreateToggleSwitch(cfg.ShowPersistentBar);
         _autoHideBarToggle = CreateToggleSwitch(cfg.AutoHidePersistentBar);
-        _barPosCombo = CreateCombo(["Bottom", "Top"], cfg.PersistentBarPosition.ToString());
 
         var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
         foreach (var m in _monitors.Monitors)
-            _monitorToggles[m.DeviceName] = CreateToggleSwitch(!disabledSet.Contains(m.DeviceName));
+        {
+            string dev = m.DeviceName;
+            var tgl = CreateToggleSwitch(!disabledSet.Contains(dev));
+            tgl.Checked += (_, _) => UpdateMonitorDiagramVisuals();
+            tgl.Unchecked += (_, _) => UpdateMonitorDiagramVisuals();
+            _monitorToggles[dev] = tgl;
+        }
 
-        _switchModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.SwitchModifier, editable: true);
-        _moveModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.MoveModifier, editable: true);
-        _swapModCombo = CreateCombo(ModifierPresets, cfg.Keybinds.SwapModifier, editable: true);
+        _switchModCombo = CreateModifierCombo(cfg.Keybinds.SwitchModifier);
+        _moveModCombo = CreateModifierCombo(cfg.Keybinds.MoveModifier);
+        _swapModCombo = CreateModifierCombo(cfg.Keybinds.SwapModifier);
+
         _nextWsBox = CreateHotkeyBox(cfg.Keybinds.NextWorkspace);
         _prevWsBox = CreateHotkeyBox(cfg.Keybinds.PrevWorkspace);
         _swapNextWsBox = CreateHotkeyBox(cfg.Keybinds.SwapNextWorkspace);
@@ -170,11 +253,32 @@ public sealed class SettingsWindow : Window
         _pinnedProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.PinnedProcesses), "Comma-separated process names, e.g. Spotify, Discord");
         _ignoredProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.IgnoredProcesses), "Comma-separated process names, e.g. Taskmgr, ShareX");
 
-        // Shell containers
-        _brandTitle = new TextBlock { Text = "Workspaces", FontSize = 16, FontWeight = FontWeights.SemiBold };
-        _brandVersion = new TextBlock { Text = "v1.3", FontSize = 11, Margin = new Thickness(0, 1, 0, 0) };
+        // Shell elements
+        _rootShell = new Grid();
+        _titleBar = new Border { Height = 44, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(16, 0, 6, 0) };
+        _titleBarLabel = new TextBlock
+        {
+            Text = "Workspaces",
+            FontSize = 13.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _modeBadgeText = new TextBlock
+        {
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _modeBadge = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _modeBadgeText
+        };
 
-        _pageTitle = new TextBlock { FontSize = 24, FontWeight = FontWeights.SemiBold };
+        _pageTitle = new TextBlock { FontSize = 23, FontWeight = FontWeights.SemiBold };
         _pageSubtitle = new TextBlock { FontSize = 12.5, Margin = new Thickness(0, 3, 0, 16) };
         _pagePresenter = new ContentPresenter();
 
@@ -185,17 +289,24 @@ public sealed class SettingsWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
-        _saveButton = CreateRoundedButton("Save & Apply");
+        _saveButton = CreateRoundedButton("Save & Apply", VectorIcons.Check);
         _saveButton.Click += (_, _) => SaveAndApply();
 
-        _sidebarBorder = new Border { Width = 216, BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(12, 16, 12, 14) };
-        _contentHostBorder = new Border { Padding = new Thickness(28, 22, 28, 16) };
-        _footerBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(22, 11, 22, 12) };
+        _sidebarBorder = new Border { Width = 212, BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(10, 14, 10, 12) };
+        _contentHostBorder = new Border { Padding = new Thickness(28, 20, 28, 12) };
+        _footerBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 11, 20, 12) };
 
         BuildPages();
         Content = BuildShell();
         SelectTab("General", animate: false);
         ApplyThemeInPlace();
+
+        StateChanged += (_, _) =>
+        {
+            _rootShell.Margin = WindowState == WindowState.Maximized
+                ? new Thickness(7)
+                : new Thickness(0);
+        };
 
         SourceInitialized += (_, _) =>
         {
@@ -251,8 +362,6 @@ public sealed class SettingsWindow : Window
             else
             {
                 NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, sizeof(int));
-                var margins = new NativeMethods.MARGINS { cxLeftWidth = 0, cxRightWidth = 0, cyTopHeight = 0, cyBottomHeight = 0 };
-                NativeMethods.DwmExtendFrameIntoClientArea(hwnd, ref margins);
             }
         }
         catch
@@ -263,35 +372,39 @@ public sealed class SettingsWindow : Window
 
     private UIElement BuildShell()
     {
-        // Sidebar header
-        var brandRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(8, 2, 8, 18),
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        // Custom seamless title bar
+        var titleGrid = new Grid();
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         try
         {
-            brandRow.Children.Add(new Image
+            leftTitle.Children.Add(new Image
             {
                 Source = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/app.ico")),
-                Width = 28,
-                Height = 28,
-                Margin = new Thickness(0, 0, 10, 0),
+                Width = 18,
+                Height = 18,
+                Margin = new Thickness(0, 0, 9, 0),
                 VerticalAlignment = VerticalAlignment.Center
             });
         }
         catch { }
+        leftTitle.Children.Add(_titleBarLabel);
+        leftTitle.Children.Add(_modeBadge);
 
-        var brandText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        brandText.Children.Add(_brandTitle);
-        brandText.Children.Add(_brandVersion);
-        brandRow.Children.Add(brandText);
+        var captionPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Minimize, isClose: false, () => WindowState = WindowState.Minimized));
+        captionPanel.Children.Add(CreateCaptionButton(VectorIcons.Close, isClose: true, Close));
 
+        Grid.SetColumn(leftTitle, 0);
+        Grid.SetColumn(captionPanel, 1);
+        titleGrid.Children.Add(leftTitle);
+        titleGrid.Children.Add(captionPanel);
+        _titleBar.Child = titleGrid;
+
+        // Left navigation rail
         var navStack = new StackPanel();
-        navStack.Children.Add(brandRow);
-
         foreach (var tab in Tabs)
         {
             string key = tab.Key;
@@ -306,15 +419,8 @@ public sealed class SettingsWindow : Window
                 Visibility = Visibility.Hidden
             };
 
-            var iconTxt = new TextBlock
-            {
-                Text = tab.Icon,
-                FontSize = 14,
-                Width = 22,
-                TextAlignment = TextAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            };
+            var iconPath = VectorIcons.Create(tab.IconPath, ThemePalette.Brush(_theme.TextSecondary), size: 15, strokeThickness: 1.6);
+            iconPath.Margin = new Thickness(0, 0, 10, 0);
 
             var labelTxt = new TextBlock
             {
@@ -325,12 +431,12 @@ public sealed class SettingsWindow : Window
 
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             row.Children.Add(indicator);
-            row.Children.Add(iconTxt);
+            row.Children.Add(iconPath);
             row.Children.Add(labelTxt);
 
             var navItem = new Border
             {
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(6, 9, 10, 9),
                 Margin = new Thickness(0, 0, 0, 3),
                 Cursor = Cursors.Hand,
@@ -341,7 +447,7 @@ public sealed class SettingsWindow : Window
             navItem.MouseEnter += (_, _) =>
             {
                 if (_activeTabKey != key)
-                    navItem.Background = ThemePalette.Brush(WithAlpha(_theme.TextPrimary, 16));
+                    navItem.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.TextPrimary, 16));
             };
             navItem.MouseLeave += (_, _) =>
             {
@@ -350,13 +456,25 @@ public sealed class SettingsWindow : Window
             };
             navItem.MouseLeftButtonUp += (_, _) => SelectTab(key, animate: true);
 
-            _navButtons[key] = (navItem, indicator, iconTxt, labelTxt);
+            _navButtons[key] = (navItem, indicator, iconPath, labelTxt);
             navStack.Children.Add(navItem);
         }
 
-        _sidebarBorder.Child = navStack;
+        var sidebarDock = new DockPanel();
+        var versionTag = new TextBlock
+        {
+            Text = "Workspaces v2.0",
+            FontSize = 11,
+            Margin = new Thickness(12, 8, 8, 2),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        _secondaryLabels.Add(versionTag);
+        DockPanel.SetDock(versionTag, Dock.Bottom);
+        sidebarDock.Children.Add(versionTag);
+        sidebarDock.Children.Add(navStack);
+        _sidebarBorder.Child = sidebarDock;
 
-        // Right page container
+        // Right page host
         var rightStack = new DockPanel();
         var headerStack = new StackPanel();
         headerStack.Children.Add(_pageTitle);
@@ -368,12 +486,13 @@ public sealed class SettingsWindow : Window
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(0, 0, 6, 0),
             Content = _pagePresenter
         };
         rightStack.Children.Add(scroller);
         _contentHostBorder.Child = rightStack;
 
-        // Footer
+        // Footer bar
         var footerGrid = new Grid();
         footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -382,7 +501,7 @@ public sealed class SettingsWindow : Window
         footerGrid.Children.Add(_statusText);
 
         var btns = new StackPanel { Orientation = Orientation.Horizontal };
-        var openConfigBtn = CreateRoundedButton("Open config.json");
+        var openConfigBtn = CreateRoundedButton("config.json", VectorIcons.FileCode);
         openConfigBtn.Margin = new Thickness(10, 0, 8, 0);
         openConfigBtn.Click += (_, _) =>
         {
@@ -390,7 +509,7 @@ public sealed class SettingsWindow : Window
         };
         _secondaryButtons.Add(openConfigBtn);
 
-        var resetBtn = CreateRoundedButton("Reset Defaults");
+        var resetBtn = CreateRoundedButton("Reset Defaults", VectorIcons.RotateCcw);
         resetBtn.Margin = new Thickness(0, 0, 8, 0);
         resetBtn.Click += (_, _) => ResetDefaults();
         _secondaryButtons.Add(resetBtn);
@@ -402,70 +521,210 @@ public sealed class SettingsWindow : Window
         footerGrid.Children.Add(btns);
         _footerBar.Child = footerGrid;
 
-        // Main layout grid
-        var mainGrid = new Grid();
-        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // Assemble root shell
+        _rootShell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _rootShell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _rootShell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _rootShell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _rootShell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        Grid.SetRow(_sidebarBorder, 0);
+        Grid.SetRow(_titleBar, 0);
+        Grid.SetColumnSpan(_titleBar, 2);
+        Grid.SetRow(_sidebarBorder, 1);
         Grid.SetColumn(_sidebarBorder, 0);
-        Grid.SetRow(_contentHostBorder, 0);
+        Grid.SetRow(_contentHostBorder, 1);
         Grid.SetColumn(_contentHostBorder, 1);
-        Grid.SetRow(_footerBar, 1);
-        Grid.SetColumn(_footerBar, 0);
+        Grid.SetRow(_footerBar, 2);
         Grid.SetColumnSpan(_footerBar, 2);
 
-        mainGrid.Children.Add(_sidebarBorder);
-        mainGrid.Children.Add(_contentHostBorder);
-        mainGrid.Children.Add(_footerBar);
-        return mainGrid;
+        _rootShell.Children.Add(_titleBar);
+        _rootShell.Children.Add(_sidebarBorder);
+        _rootShell.Children.Add(_contentHostBorder);
+        _rootShell.Children.Add(_footerBar);
+        return _rootShell;
+    }
+
+    private Border CreateCaptionButton(string iconData, bool isClose, Action onClick)
+    {
+        var icon = VectorIcons.Create(iconData, ThemePalette.Brush(_theme.TextSecondary), size: 11, strokeThickness: 1.5);
+        _captionIcons.Add(icon);
+
+        var btn = new Border
+        {
+            Width = 38,
+            Height = 30,
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(2, 0, 2, 0),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            Child = icon
+        };
+        WindowChrome.SetIsHitTestVisibleInChrome(btn, true);
+
+        btn.MouseEnter += (_, _) =>
+        {
+            btn.Background = isClose
+                ? ThemePalette.Brush(Color.FromRgb(212, 48, 60))
+                : ThemePalette.Brush(ThemePalette.WithAlpha(_theme.TextPrimary, 24));
+            if (isClose)
+                icon.Stroke = Brushes.White;
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Background = Brushes.Transparent;
+            icon.Stroke = ThemePalette.Brush(_theme.TextSecondary);
+        };
+        btn.MouseLeftButtonUp += (_, _) => onClick();
+        return btn;
     }
 
     private void BuildPages()
     {
-        // 1. General
+        // === 1. GENERAL ===
         var general = new StackPanel();
-        general.Children.Add(CreateSettingCard("Workspace Mode", "Independent tracks each monitor separately; Global syncs all monitors.", _modeCombo));
-        general.Children.Add(CreateSettingCard("Active Monitor Target", "Choose whether hotkeys target the monitor under your cursor or the focused window.", _targetCombo));
-        general.Children.Add(CreateSettingCard("Workspaces per Monitor", "Number of virtual workspaces available on each enabled display (2–9).", _countCombo));
+        general.Children.Add(CreateSettingCard(
+            "Workspace Mode",
+            "Independent tracks each monitor separately; Global syncs all enabled displays together.",
+            CreateSegmentedControl(
+                [(WorkspaceMode.Independent, "Independent"), (WorkspaceMode.Global, "Global")],
+                _modePills,
+                v => { _selectedMode = v; UpdateAllSelectorsVisuals(); })));
+
+        general.Children.Add(CreateSettingCard(
+            "Active Monitor Target",
+            "Choose whether hotkeys target the display under your mouse cursor or the focused window.",
+            CreateSegmentedControl(
+                [(MonitorTargetMode.Cursor, "Cursor"), (MonitorTargetMode.FocusedWindow, "Focused")],
+                _targetPills,
+                v => { _selectedTarget = v; UpdateAllSelectorsVisuals(); })));
+
+        var countItems = Enumerable.Range(2, 8).Select(n => (n, n.ToString())).ToArray();
+        general.Children.Add(CreateSettingCard(
+            "Workspaces per Monitor",
+            "Choose how many virtual workspaces are available on each display.",
+            CreateSegmentedControl(countItems, _countPills, v => { _selectedWorkspaceCount = v; UpdateAllSelectorsVisuals(); }, pillPadding: new Thickness(9, 5, 9, 5))));
+
         general.Children.Add(CreateSettingCard("Wrap Around Navigation", "Loop from the last workspace back to 1 when cycling Next / Previous.", _wrapAroundToggle));
-        general.Children.Add(CreateSettingCard("Start with Windows", "Launch Workspaces automatically when you sign in.", _startupToggle));
-        general.Children.Add(CreateSettingCard("Save & Restore Session", "Remember app-to-workspace assignments in session.json and restore on startup.", _saveSessionToggle));
+        general.Children.Add(CreateSettingCard("Start with Windows", "Launch Workspaces automatically when you sign in to Windows.", _startupToggle));
+        general.Children.Add(CreateSettingCard("Save & Restore Session", "Save app-to-workspace assignments in session.json and restore on startup.", _saveSessionToggle));
         _pages["General"] = general;
 
-        // 2. Appearance
+        // === 2. APPEARANCE ===
         var appearance = new StackPanel();
-        appearance.Children.Add(CreateSettingCard("Window Backdrop Blur", "Windows 11 translucent Acrylic blur, Mica tint, or Solid background.", _backdropCombo));
+        appearance.Children.Add(CreateSettingCard(
+            "Window Backdrop",
+            "Native Windows 11 frosted Acrylic blur, subtle Mica wallpaper tint, or Solid fill.",
+            CreateSegmentedControl(
+                [(WindowBackdrop.Acrylic, "Acrylic"), (WindowBackdrop.Mica, "Mica"), (WindowBackdrop.MicaAlt, "Mica Alt"), (WindowBackdrop.Solid, "Solid")],
+                _backdropPills,
+                v =>
+                {
+                    _selectedBackdrop = v;
+                    ApplyWindowBackdrop();
+                    ApplyThemeInPlace();
+                    _statusText.Text = $"Previewing {v} backdrop. Click Save & Apply to keep.";
+                },
+                pillPadding: new Thickness(10, 5, 10, 5))));
 
-        var swatchGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 6, 0, 4) };
+        var swatchGrid = new UniformGrid { Columns = 5, Margin = new Thickness(0, 8, 0, 2) };
         foreach (var themeEnum in Enum.GetValues<AppTheme>())
         {
             var t = themeEnum;
             var pal = ThemeManager.GetPalette(t);
 
-            var previewBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            previewBar.Children.Add(new Border { Width = 20, Height = 12, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 0, 4, 0), Background = ThemePalette.Brush(pal.Accent) });
-            previewBar.Children.Add(new Border { Width = 14, Height = 12, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 0, 4, 0), Background = ThemePalette.Brush(pal.CardBg), BorderBrush = ThemePalette.Brush(pal.SurfaceBorder), BorderThickness = new Thickness(1) });
-            previewBar.Children.Add(new Border { Width = 14, Height = 12, CornerRadius = new CornerRadius(3), Background = ThemePalette.Brush(pal.PinnedBorder) });
+            // Mini desktop mockup inside each theme swatch
+            var miniPreview = new Grid { Height = 44, Margin = new Thickness(0, 0, 0, 7) };
+            miniPreview.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            miniPreview.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var miniSidebar = new Border
+            {
+                CornerRadius = new CornerRadius(5, 0, 0, 5),
+                Background = ThemePalette.Brush(pal.SurfaceBg),
+                Padding = new Thickness(4, 6, 4, 6),
+                Child = new StackPanel
+                {
+                    Children =
+                    {
+                        new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = ThemePalette.Brush(pal.Accent), Margin = new Thickness(0, 0, 0, 4) },
+                        new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = ThemePalette.Brush(pal.PillInactive), Margin = new Thickness(0, 0, 0, 3) },
+                        new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = ThemePalette.Brush(pal.PillInactive) }
+                    }
+                }
+            };
+            var miniCanvas = new Border
+            {
+                CornerRadius = new CornerRadius(0, 5, 5, 0),
+                Background = ThemePalette.Brush(pal.CanvasBg),
+                Padding = new Thickness(5),
+                Child = new Grid
+                {
+                    Children =
+                    {
+                        new Border
+                        {
+                            Width = 24,
+                            Height = 14,
+                            CornerRadius = new CornerRadius(3),
+                            HorizontalAlignment = HorizontalAlignment.Left,
+                            VerticalAlignment = VerticalAlignment.Top,
+                            Background = ThemePalette.Brush(pal.WindowBoxBg),
+                            BorderBrush = ThemePalette.Brush(pal.Accent),
+                            BorderThickness = new Thickness(1)
+                        },
+                        new Border
+                        {
+                            Width = 18,
+                            Height = 11,
+                            CornerRadius = new CornerRadius(3),
+                            HorizontalAlignment = HorizontalAlignment.Right,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            Background = ThemePalette.Brush(pal.PinnedBg),
+                            BorderBrush = ThemePalette.Brush(pal.PinnedBorder),
+                            BorderThickness = new Thickness(1)
+                        }
+                    }
+                }
+            };
+            Grid.SetColumn(miniSidebar, 0);
+            Grid.SetColumn(miniCanvas, 1);
+            miniPreview.Children.Add(miniSidebar);
+            miniPreview.Children.Add(miniCanvas);
+
+            var checkBadge = new Border
+            {
+                Width = 16,
+                Height = 16,
+                CornerRadius = new CornerRadius(8),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, -3, -3, 0),
+                Background = ThemePalette.Brush(pal.Accent),
+                Child = VectorIcons.Create(VectorIcons.Check, ThemePalette.Brush(pal.AccentText), size: 9, strokeThickness: 2.2),
+                Visibility = Visibility.Hidden
+            };
+
+            var previewOverlay = new Grid();
+            previewOverlay.Children.Add(miniPreview);
+            previewOverlay.Children.Add(checkBadge);
 
             var swatchStack = new StackPanel();
-            swatchStack.Children.Add(previewBar);
+            swatchStack.Children.Add(previewOverlay);
             swatchStack.Children.Add(new TextBlock
             {
                 Text = FormatEnumName(t.ToString()),
-                FontSize = 11.5,
+                FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ThemePalette.Brush(pal.TextPrimary),
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Center
             });
 
             var swatchCard = new Border
             {
                 Margin = new Thickness(4),
-                Padding = new Thickness(10, 9, 10, 9),
-                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 8, 8, 8),
+                CornerRadius = new CornerRadius(10),
                 Cursor = Cursors.Hand,
                 Background = ThemePalette.Brush(pal.WindowBg),
                 BorderBrush = ThemePalette.Brush(pal.SurfaceBorder),
@@ -477,87 +736,460 @@ public sealed class SettingsWindow : Window
             {
                 _selectedTheme = t;
                 _theme = ThemeManager.GetPalette(t);
+                ThemeManager.ApplyToApplicationResources(t);
                 ApplyWindowBackdrop();
                 ApplyThemeInPlace();
                 _statusText.Text = $"Previewing {FormatEnumName(t.ToString())}. Click Save & Apply to keep.";
             };
 
-            _themeSwatches[t] = swatchCard;
+            _themeSwatches[t] = (swatchCard, checkBadge);
             swatchGrid.Children.Add(swatchCard);
         }
 
         var themeBlock = new StackPanel();
         var themeTitle = new TextBlock { Text = "Color Theme", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
-        var themeDesc = new TextBlock { Text = "Click any theme to preview immediately across Settings.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 8) };
+        var themeDesc = new TextBlock { Text = "Click any theme card for an instant live preview across Settings, OSD, Bar, and Overview.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 6) };
         _primaryLabels.Add(themeTitle);
         _secondaryLabels.Add(themeDesc);
         themeBlock.Children.Add(themeTitle);
         themeBlock.Children.Add(themeDesc);
         themeBlock.Children.Add(swatchGrid);
 
-        var themeContainer = new Border
+        var themeCard = new Border
         {
-            CornerRadius = new CornerRadius(9),
+            CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(16, 13, 16, 13),
             Margin = new Thickness(0, 0, 0, 10),
             Child = themeBlock
         };
-        _settingCards.Add(themeContainer);
-        appearance.Children.Add(themeContainer);
+        _settingCards.Add(themeCard);
+        appearance.Children.Add(themeCard);
         _pages["Appearance"] = appearance;
 
-        // 3. Animations
+        // === 3. ANIMATIONS ===
         var animations = new StackPanel();
-        animations.Children.Add(CreateSettingCard("Switch Animation Style", "Slide (horizontal), SlideVertical (up/down), SlideAuto (matches orientation), Zoom, SlideZoom, Fade, or None.", _animStyleCombo));
-        animations.Children.Add(CreateSettingCard("Animation Duration (ms)", "Transition length between 60 ms and 600 ms (160–200 ms recommended).", _animDurationCombo));
+        var animGrid = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 4, -4, 6) };
+        foreach (var meta in AnimCards)
+        {
+            var style = meta.Style;
+            var icon = VectorIcons.Create(meta.IconPath, ThemePalette.Brush(_theme.TextSecondary), size: 17, strokeThickness: 1.65);
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.Margin = new Thickness(0, 0, 0, 8);
+
+            var title = new TextBlock { Text = meta.Title, FontSize = 12.5, FontWeight = FontWeights.SemiBold };
+            var desc = new TextBlock { Text = meta.Desc, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+
+            var card = new Border
+            {
+                Margin = new Thickness(4),
+                Padding = new Thickness(13, 11, 13, 11),
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1.5),
+                Cursor = Cursors.Hand,
+                Child = new StackPanel { Children = { icon, title, desc } }
+            };
+
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                _selectedAnimStyle = style;
+                UpdateAllSelectorsVisuals();
+            };
+
+            _animCardMap[style] = (card, icon, title, desc);
+            animGrid.Children.Add(card);
+        }
+
+        var animHeaderBlock = new StackPanel();
+        var animTitle = new TextBlock { Text = "Transition Style", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
+        var animDesc = new TextBlock { Text = "Choose how outgoing workspaces animate away when switching.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 8) };
+        _primaryLabels.Add(animTitle);
+        _secondaryLabels.Add(animDesc);
+        animHeaderBlock.Children.Add(animTitle);
+        animHeaderBlock.Children.Add(animDesc);
+        animHeaderBlock.Children.Add(animGrid);
+
+        var animWrapper = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 13, 16, 11),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = animHeaderBlock
+        };
+        _settingCards.Add(animWrapper);
+        animations.Children.Add(animWrapper);
+
+        var sliderRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        sliderRow.Children.Add(_animDurationSlider);
+        sliderRow.Children.Add(_animDurationBadge);
+        animations.Children.Add(CreateSettingCard("Animation Speed", "Slide to fine-tune transition duration (60 ms to 600 ms).", sliderRow));
+
+        var presetsRow = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (label, ms) in new[] { ("Snappy · 100ms", 100), ("Balanced · 180ms", 180), ("Smooth · 280ms", 280), ("Cinematic · 420ms", 420) })
+        {
+            int targetMs = ms;
+            var presetLabel = new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeights.Medium };
+            _secondaryLabels.Add(presetLabel);
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(0, 0, 8, 0),
+                Cursor = Cursors.Hand,
+                Child = presetLabel
+            };
+            pill.MouseLeftButtonUp += (_, _) => _animDurationSlider.Value = targetMs;
+            _durationPresetPills.Add(pill);
+            presetsRow.Children.Add(pill);
+        }
+        animations.Children.Add(CreateSettingCard("Quick Speed Presets", "Click a preset to update the slider immediately.", presetsRow));
         _pages["Animations"] = animations;
 
-        // 4. OSD & Bar
+        // === 4. OSD & BAR ===
         var osdBar = new StackPanel();
-        osdBar.Children.Add(CreateSettingCard("Show Switch Indicator (OSD)", "Display a temporary click-through pill showing the active workspace on switch.", _showOsdToggle));
-        osdBar.Children.Add(CreateSettingCard("OSD Position", "Where the switch indicator appears on the monitor.", _osdPosCombo));
-        osdBar.Children.Add(CreateSettingCard("OSD Orientation", "Auto switches to vertical pills on Left/Right edges and horizontal on Top/Bottom.", _osdOrientCombo));
-        osdBar.Children.Add(CreateSettingCard("Persistent Workspace Bar", "Show a compact, clickable workspace bar on every enabled monitor.", _showBarToggle));
-        osdBar.Children.Add(CreateSettingCard("Auto-Hide Persistent Bar", "Hide the bar automatically and slide it into view when your cursor hovers the edge.", _autoHideBarToggle));
-        osdBar.Children.Add(CreateSettingCard("Persistent Bar Position", "Dock the persistent bar at the Top or Bottom edge of each monitor.", _barPosCombo));
+        osdBar.Children.Add(CreateSettingCard("Switch Indicator (OSD)", "Show a sleek click-through pill displaying the active workspace on switch.", _showOsdToggle));
+
+        // Interactive Monitor OSD Position Picker
+        var posGrid = new Grid { Width = 230, Height = 122 };
+        posGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        posGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        posGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        posGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        posGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        posGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        AddOsdPosNode(posGrid, OsdPosition.Top, "Top", 0, 1);
+        AddOsdPosNode(posGrid, OsdPosition.Left, "Left", 1, 0);
+        AddOsdPosNode(posGrid, OsdPosition.Center, "Center", 1, 1);
+        AddOsdPosNode(posGrid, OsdPosition.Right, "Right", 1, 2);
+        AddOsdPosNode(posGrid, OsdPosition.Bottom, "Bottom", 2, 1);
+
+        _osdMonitorFrame = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(8),
+            Child = posGrid
+        };
+        osdBar.Children.Add(CreateSettingCard("OSD Position", "Click any zone inside the monitor preview to anchor the switch indicator.", _osdMonitorFrame));
+
+        osdBar.Children.Add(CreateSettingCard(
+            "OSD Orientation",
+            "Auto uses slim vertical pills on Left/Right edges and horizontal pills on Top/Bottom.",
+            CreateSegmentedControl(
+                [(OsdOrientation.Auto, "Auto"), (OsdOrientation.Horizontal, "Horizontal"), (OsdOrientation.Vertical, "Vertical")],
+                _osdOrientPills,
+                v => { _selectedOsdOrient = v; UpdateAllSelectorsVisuals(); })));
+
+        osdBar.Children.Add(CreateSettingCard("Persistent Workspace Bar", "Show a floating, clickable workspace dock on every enabled display.", _showBarToggle));
+        osdBar.Children.Add(CreateSettingCard("Auto-Hide Persistent Bar", "Keep the bar hidden until your cursor hovers the monitor edge.", _autoHideBarToggle));
+        osdBar.Children.Add(CreateSettingCard(
+            "Persistent Bar Edge",
+            "Choose whether the floating dock appears at the top or bottom edge.",
+            CreateSegmentedControl(
+                [(BarPosition.Top, "Top"), (BarPosition.Bottom, "Bottom")],
+                _barPosPills,
+                v => { _selectedBarPos = v; UpdateAllSelectorsVisuals(); })));
         _pages["OsdBar"] = osdBar;
 
-        // 5. Monitors
+        // === 5. MONITORS ===
         var monitorsPage = new StackPanel();
+        monitorsPage.Children.Add(BuildMonitorTopologyCard());
+
         for (int i = 0; i < _monitors.Monitors.Count; i++)
         {
             var m = _monitors.Monitors[i];
             string primaryTag = m.IsPrimary ? "  •  Primary" : "";
             string orientation = m.Bounds.Height > m.Bounds.Width ? "Portrait" : "Landscape";
             string title = $"Monitor {i + 1}{primaryTag}";
-            string desc = $"{m.Bounds.Width} × {m.Bounds.Height}  •  {orientation}  •  {(int)Math.Round(m.DpiScale * 100)}% scale  •  {m.DeviceName}";
+            string desc = $"{m.Bounds.Width} × {m.Bounds.Height}  •  {orientation}  •  {(int)Math.Round(m.DpiScale * 100)}% DPI  •  {m.DeviceName}";
             monitorsPage.Children.Add(CreateSettingCard(title, desc, _monitorToggles[m.DeviceName]));
         }
         _pages["Monitors"] = monitorsPage;
 
-        // 6. Keybinds
+        // === 6. KEYBINDS ===
         var keybinds = new StackPanel();
-        keybinds.Children.Add(CreateSettingCard("Switch Workspace (+ 1..N)", "Modifier combo paired with number keys 1–9.", _switchModCombo));
-        keybinds.Children.Add(CreateSettingCard("Move Window (+ 1..N)", "Move the focused window to workspace 1–9.", _moveModCombo));
+        keybinds.Children.Add(CreateGroupHeader("Number Key Modifiers (paired with 1–9)"));
+        keybinds.Children.Add(CreateSettingCard("Switch Workspace (+ 1..N)", "Jump directly to workspace 1–9 on the active monitor.", _switchModCombo));
+        keybinds.Children.Add(CreateSettingCard("Move Window (+ 1..N)", "Send the focused window to workspace 1–9.", _moveModCombo));
         keybinds.Children.Add(CreateSettingCard("Swap Workspace (+ 1..N)", "Swap all windows between the current workspace and 1–9.", _swapModCombo));
+
+        keybinds.Children.Add(CreateGroupHeader("Cycling & Monitor Actions (click box and press combo)"));
         keybinds.Children.Add(CreateSettingCard("Next Workspace", "Cycle forward to the next workspace.", _nextWsBox));
         keybinds.Children.Add(CreateSettingCard("Previous Workspace", "Cycle backward to the previous workspace.", _prevWsBox));
         keybinds.Children.Add(CreateSettingCard("Swap with Next Workspace", "Shift/swap the entire active workspace one slot forward.", _swapNextWsBox));
         keybinds.Children.Add(CreateSettingCard("Swap with Previous Workspace", "Shift/swap the entire active workspace one slot backward.", _swapPrevWsBox));
-        keybinds.Children.Add(CreateSettingCard("Move Window to Next Monitor", "Send the focused window to the next display.", _nextMonBox));
-        keybinds.Children.Add(CreateSettingCard("Move Window to Previous Monitor", "Send the focused window to the previous display.", _prevMonBox));
-        keybinds.Children.Add(CreateSettingCard("Pin / Unpin Active Window", "Keep the focused window visible across all workspaces.", _togglePinBox));
-        keybinds.Children.Add(CreateSettingCard("Workspace Overview", "Open the visual workspace layout overview.", _overviewBox));
-        keybinds.Children.Add(CreateSettingCard("Toggle Independent / Global", "Switch between per-monitor and global workspaces.", _toggleModeBox));
-        keybinds.Children.Add(CreateSettingCard("Restore All Windows", "Emergency failsafe to unhide all managed windows.", _restoreAllBox));
+        keybinds.Children.Add(CreateSettingCard("Move Window to Next Monitor", "Move the focused window to the next display.", _nextMonBox));
+        keybinds.Children.Add(CreateSettingCard("Move Window to Previous Monitor", "Move the focused window to the previous display.", _prevMonBox));
+
+        keybinds.Children.Add(CreateGroupHeader("Overlays & System"));
+        keybinds.Children.Add(CreateSettingCard("Workspace Overview", "Open the visual workspace mini-map.", _overviewBox));
+        keybinds.Children.Add(CreateSettingCard("Pin / Unpin Active Window", "Keep the active window visible on all workspaces.", _togglePinBox));
+        keybinds.Children.Add(CreateSettingCard("Toggle Independent / Global", "Switch between per-monitor and synced global workspaces.", _toggleModeBox));
+        keybinds.Children.Add(CreateSettingCard("Restore All Windows", "Emergency failsafe to unhide all tracked windows.", _restoreAllBox));
         _pages["Keybinds"] = keybinds;
 
-        // 7. App Rules
+        // === 7. APP RULES ===
         var rules = new StackPanel();
-        rules.Children.Add(CreateSettingCard("Always Pinned Processes", "Apps that stay visible on every workspace (comma-separated, e.g. Spotify, Discord).", _pinnedProcsBox));
-        rules.Children.Add(CreateSettingCard("Ignored Processes", "Apps completely ignored by Workspaces (comma-separated, e.g. Taskmgr, ShareX).", _ignoredProcsBox));
+        rules.Children.Add(CreateSettingCard("Always Pinned Processes", "Apps that remain visible across every workspace (comma-separated, e.g. Spotify, Discord).", _pinnedProcsBox));
+        rules.Children.Add(CreateSettingCard("Ignored Processes", "Apps excluded from workspace management (comma-separated, e.g. Taskmgr, ShareX).", _ignoredProcsBox));
+        rules.Children.Add(BuildRunningAppsHelperCard());
         _pages["Rules"] = rules;
+    }
+
+    private Border BuildMonitorTopologyCard()
+    {
+        var canvas = new Canvas { Width = 580, Height = 156, ClipToBounds = true };
+
+        if (_monitors.Monitors.Count > 0)
+        {
+            double minX = _monitors.Monitors.Min(m => m.Bounds.Left);
+            double minY = _monitors.Monitors.Min(m => m.Bounds.Top);
+            double maxX = _monitors.Monitors.Max(m => m.Bounds.Right);
+            double maxY = _monitors.Monitors.Max(m => m.Bounds.Bottom);
+
+            double totalW = Math.Max(1, maxX - minX);
+            double totalH = Math.Max(1, maxY - minY);
+
+            double availW = 560;
+            double availH = 128;
+            double fitScale = Math.Min(availW / totalW, availH / totalH);
+
+            double scaledW = totalW * fitScale;
+            double scaledH = totalH * fitScale;
+            double offsetX = (580 - scaledW) / 2.0;
+            double offsetY = (156 - scaledH) / 2.0;
+
+            for (int i = 0; i < _monitors.Monitors.Count; i++)
+            {
+                var m = _monitors.Monitors[i];
+                string dev = m.DeviceName;
+                double x = offsetX + (m.Bounds.Left - minX) * fitScale;
+                double y = offsetY + (m.Bounds.Top - minY) * fitScale;
+                double w = Math.Max(54, m.Bounds.Width * fitScale - 4);
+                double h = Math.Max(44, m.Bounds.Height * fitScale - 4);
+
+                var titleTxt = new TextBlock
+                {
+                    Text = m.IsPrimary ? $"M{i + 1} ★" : $"M{i + 1}",
+                    FontSize = 13,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                var subTxt = new TextBlock
+                {
+                    Text = $"{m.Bounds.Width}×{m.Bounds.Height}",
+                    FontSize = 9.5,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 2, 0, 0)
+                };
+
+                var box = new Border
+                {
+                    Width = w,
+                    Height = h,
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1.5),
+                    Cursor = Cursors.Hand,
+                    ToolTip = "Click to toggle workspaces on this monitor",
+                    Child = new StackPanel
+                    {
+                        VerticalAlignment = VerticalAlignment.Center,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        Children = { titleTxt, subTxt }
+                    }
+                };
+
+                box.MouseLeftButtonUp += (_, _) =>
+                {
+                    if (_monitorToggles.TryGetValue(dev, out var toggle))
+                        toggle.IsChecked = toggle.IsChecked != true;
+                };
+
+                Canvas.SetLeft(box, x);
+                Canvas.SetTop(box, y);
+                canvas.Children.Add(box);
+                _monitorDiagramBoxes[dev] = (box, titleTxt, subTxt);
+            }
+        }
+
+        _monitorsTopologyCanvasBorder = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 8, 0, 0),
+            Padding = new Thickness(6),
+            Child = new Viewbox { Stretch = Stretch.Uniform, MaxHeight = 148, Child = canvas }
+        };
+
+        var title = new TextBlock { Text = "Detected Display Layout", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
+        var desc = new TextBlock { Text = "Click any display below to enable or disable workspaces on it.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 2) };
+        _primaryLabels.Add(title);
+        _secondaryLabels.Add(desc);
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 13, 16, 14),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = new StackPanel { Children = { title, desc, _monitorsTopologyCanvasBorder } }
+        };
+        _settingCards.Add(card);
+        return card;
+    }
+
+    private Border BuildRunningAppsHelperCard()
+    {
+        var tracker = new WindowTracker();
+        var runningNames = tracker.GetVisibleManageableWindows()
+            .Select(w => WindowTracker.GetProcessName(w.Hwnd))
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n)
+            .Take(12)
+            .ToList();
+
+        var wrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        foreach (var proc in runningNames)
+        {
+            string name = proc;
+            var txt = new TextBlock { Text = $"+ {name}", FontSize = 11.5, FontWeight = FontWeights.Medium };
+            _secondaryLabels.Add(txt);
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 6, 6),
+                Cursor = Cursors.Hand,
+                ToolTip = "Left-click to add to Pinned  •  Right-click to add to Ignored",
+                Child = txt
+            };
+            chip.MouseLeftButtonUp += (_, _) => AppendProcessToBox(_pinnedProcsBox, name);
+            chip.MouseRightButtonUp += (_, e) => { e.Handled = true; AppendProcessToBox(_ignoredProcsBox, name); };
+            _runningAppChips.Add(chip);
+            wrap.Children.Add(chip);
+        }
+
+        if (runningNames.Count == 0)
+        {
+            var none = new TextBlock { Text = "No manageable running apps detected right now.", FontSize = 11.5 };
+            _secondaryLabels.Add(none);
+            wrap.Children.Add(none);
+        }
+
+        var title = new TextBlock { Text = "Quick-Add Running Apps", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
+        var desc = new TextBlock { Text = "Left-click a chip to always pin it, or right-click to ignore it.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) };
+        _primaryLabels.Add(title);
+        _secondaryLabels.Add(desc);
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 13, 16, 11),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = new StackPanel { Children = { title, desc, wrap } }
+        };
+        _settingCards.Add(card);
+        return card;
+    }
+
+    private static void AppendProcessToBox(TextBox box, string procName)
+    {
+        var items = ParseList(box.Text);
+        if (!items.Contains(procName, StringComparer.OrdinalIgnoreCase))
+            items.Add(procName);
+        box.Text = string.Join(", ", items);
+    }
+
+    private void AddOsdPosNode(Grid grid, OsdPosition pos, string label, int row, int col)
+    {
+        var txt = new TextBlock
+        {
+            Text = label,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(3),
+            Cursor = Cursors.Hand,
+            BorderThickness = new Thickness(1),
+            Child = txt
+        };
+        pill.MouseLeftButtonUp += (_, _) =>
+        {
+            _selectedOsdPos = pos;
+            UpdateAllSelectorsVisuals();
+        };
+        Grid.SetRow(pill, row);
+        Grid.SetColumn(pill, col);
+        grid.Children.Add(pill);
+        _osdPosButtons[pos] = (pill, txt);
+    }
+
+    private Border CreateSegmentedControl<T>(
+        (T Value, string Label)[] options,
+        Dictionary<T, (Border Pill, TextBlock Label)> store,
+        Action<T> onSelect,
+        Thickness? pillPadding = null) where T : notnull
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var pad = pillPadding ?? new Thickness(12, 5.5, 12, 5.5);
+
+        foreach (var (val, label) in options)
+        {
+            T captured = val;
+            var txt = new TextBlock
+            {
+                Text = label,
+                FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Padding = pad,
+                Margin = new Thickness(1.5, 0, 1.5, 0),
+                Cursor = Cursors.Hand,
+                Child = txt
+            };
+            pill.MouseLeftButtonUp += (_, _) => onSelect(captured);
+            store[captured] = (pill, txt);
+            panel.Children.Add(pill);
+        }
+
+        var shell = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(2.5),
+            Child = panel
+        };
+        _segmentedShells.Add(shell);
+        return shell;
+    }
+
+    private TextBlock CreateGroupHeader(string text)
+    {
+        var tb = new TextBlock
+        {
+            Text = text.ToUpperInvariant(),
+            FontSize = 10.5,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(4, 10, 0, 7)
+        };
+        _groupHeaders.Add(tb);
+        return tb;
     }
 
     private void SelectTab(string key, bool animate)
@@ -575,7 +1207,12 @@ public sealed class SettingsWindow : Window
 
         if (animate)
         {
-            _pagePresenter.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(140)));
+            var slide = new TranslateTransform(0, 8);
+            _pagePresenter.RenderTransform = slide;
+            var dur = TimeSpan.FromMilliseconds(160);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            _pagePresenter.BeginAnimation(OpacityProperty, new DoubleAnimation(0.2, 1.0, dur) { EasingFunction = ease });
+            slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, dur) { EasingFunction = ease });
         }
     }
 
@@ -584,7 +1221,7 @@ public sealed class SettingsWindow : Window
         var accentBrush = ThemePalette.Brush(_theme.Accent);
         var primaryBrush = ThemePalette.Brush(_theme.TextPrimary);
         var secondaryBrush = ThemePalette.Brush(_theme.TextSecondary);
-        var activeBg = ThemePalette.Brush(WithAlpha(_theme.Accent, 34));
+        var activeBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 36));
 
         foreach (var (key, parts) in _navButtons)
         {
@@ -592,8 +1229,88 @@ public sealed class SettingsWindow : Window
             parts.Indicator.Background = accentBrush;
             parts.Indicator.Visibility = active ? Visibility.Visible : Visibility.Hidden;
             parts.Container.Background = active ? activeBg : Brushes.Transparent;
-            parts.Icon.Foreground = active ? accentBrush : secondaryBrush;
+            parts.Icon.Stroke = active ? accentBrush : secondaryBrush;
             parts.Label.Foreground = active ? primaryBrush : secondaryBrush;
+            parts.Label.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
+
+    private void UpdateAllSelectorsVisuals()
+    {
+        ApplySegmented(_modePills, _selectedMode);
+        ApplySegmented(_targetPills, _selectedTarget);
+        ApplySegmented(_countPills, _selectedWorkspaceCount);
+        ApplySegmented(_backdropPills, _selectedBackdrop);
+        ApplySegmented(_osdOrientPills, _selectedOsdOrient);
+        ApplySegmented(_barPosPills, _selectedBarPos);
+
+        // Titlebar mode badge
+        _modeBadgeText.Text = _selectedMode == WorkspaceMode.Global ? "GLOBAL" : "INDEPENDENT";
+        _modeBadgeText.Foreground = ThemePalette.Brush(_theme.Accent);
+        _modeBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+
+        // Animation cards
+        var accentBrush = ThemePalette.Brush(_theme.Accent);
+        var primaryBrush = ThemePalette.Brush(_theme.TextPrimary);
+        var secondaryBrush = ThemePalette.Brush(_theme.TextSecondary);
+        var borderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 90));
+        var activeFill = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 30));
+        var idleFill = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.ControlBg, 190));
+
+        foreach (var (style, parts) in _animCardMap)
+        {
+            bool active = style == _selectedAnimStyle;
+            parts.Card.Background = active ? activeFill : idleFill;
+            parts.Card.BorderBrush = active ? accentBrush : borderBrush;
+            parts.Card.BorderThickness = new Thickness(active ? 1.8 : 1);
+            parts.Icon.Stroke = active ? accentBrush : secondaryBrush;
+            parts.Title.Foreground = active ? accentBrush : primaryBrush;
+            parts.Desc.Foreground = secondaryBrush;
+        }
+
+        // OSD Position picker
+        foreach (var (pos, parts) in _osdPosButtons)
+        {
+            bool active = pos == _selectedOsdPos;
+            parts.Pill.Background = active ? accentBrush : ThemePalette.Brush(_theme.PillInactive);
+            parts.Pill.BorderBrush = active ? accentBrush : borderBrush;
+            parts.Label.Foreground = active ? ThemePalette.Brush(_theme.AccentText) : secondaryBrush;
+        }
+
+        UpdateMonitorDiagramVisuals();
+    }
+
+    private void UpdateMonitorDiagramVisuals()
+    {
+        var accentBrush = ThemePalette.Brush(_theme.Accent);
+        var primaryBrush = ThemePalette.Brush(_theme.TextPrimary);
+        var mutedBrush = ThemePalette.Brush(_theme.TextMuted);
+        var activeBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 36));
+        var disabledBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.ControlBg, 130));
+        var disabledBorder = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 70));
+
+        foreach (var (dev, parts) in _monitorDiagramBoxes)
+        {
+            bool enabled = !_monitorToggles.TryGetValue(dev, out var tgl) || tgl.IsChecked == true;
+            parts.Box.Background = enabled ? activeBg : disabledBg;
+            parts.Box.BorderBrush = enabled ? accentBrush : disabledBorder;
+            parts.Title.Foreground = enabled ? primaryBrush : mutedBrush;
+            parts.Sub.Foreground = enabled ? ThemePalette.Brush(_theme.TextSecondary) : mutedBrush;
+            parts.Box.Opacity = enabled ? 1.0 : 0.6;
+        }
+    }
+
+    private void ApplySegmented<T>(Dictionary<T, (Border Pill, TextBlock Label)> map, T selected) where T : notnull
+    {
+        var accentBrush = ThemePalette.Brush(_theme.Accent);
+        var accentText = ThemePalette.Brush(_theme.AccentText);
+        var secondary = ThemePalette.Brush(_theme.TextSecondary);
+
+        foreach (var (val, parts) in map)
+        {
+            bool active = EqualityComparer<T>.Default.Equals(val, selected);
+            parts.Pill.Background = active ? accentBrush : Brushes.Transparent;
+            parts.Label.Foreground = active ? accentText : secondary;
             parts.Label.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
@@ -604,42 +1321,75 @@ public sealed class SettingsWindow : Window
         var secondaryBrush = ThemePalette.Brush(_theme.TextSecondary);
         var accentBrush = ThemePalette.Brush(_theme.Accent);
         var accentTextBrush = ThemePalette.Brush(_theme.AccentText);
-        var surfaceBorder = ThemePalette.Brush(WithAlpha(_theme.SurfaceBorder, 105));
+        var surfaceBorder = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 95));
         var ctrlBg = ThemePalette.Brush(_theme.ControlBg);
         var ctrlBorder = ThemePalette.Brush(_theme.ControlBorder);
         var secBtnBg = ThemePalette.Brush(_theme.SecondaryButtonBg);
 
-        // When native Windows 11 Acrylic/Mica blur is active, use translucent tints so the desktop blur shines through
         if (_backdropActive)
         {
-            byte baseAlpha = _selectedBackdrop == WindowBackdrop.Acrylic ? (byte)155 : (byte)185;
-            Background = ThemePalette.Brush(WithAlpha(_theme.WindowBg, baseAlpha));
-            _sidebarBorder.Background = ThemePalette.Brush(WithAlpha(_theme.SurfaceBg, 115));
-            _footerBar.Background = ThemePalette.Brush(WithAlpha(_theme.SurfaceBg, 130));
+            byte baseAlpha = _selectedBackdrop == WindowBackdrop.Acrylic ? (byte)162 : (byte)195;
+            Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.WindowBg, baseAlpha));
+            _titleBar.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 135));
+            _sidebarBorder.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 118));
+            _footerBar.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBg, 145));
         }
         else
         {
             Background = ThemePalette.Brush(_theme.WindowBg);
+            _titleBar.Background = ThemePalette.Brush(_theme.SurfaceBg);
             _sidebarBorder.Background = ThemePalette.Brush(_theme.SurfaceBg);
             _footerBar.Background = ThemePalette.Brush(_theme.SurfaceBg);
         }
 
         Foreground = primaryBrush;
+        _titleBar.BorderBrush = surfaceBorder;
+        _titleBarLabel.Foreground = primaryBrush;
         _sidebarBorder.BorderBrush = surfaceBorder;
         _footerBar.BorderBrush = surfaceBorder;
-        _brandTitle.Foreground = primaryBrush;
-        _brandVersion.Foreground = secondaryBrush;
         _pageTitle.Foreground = primaryBrush;
         _pageSubtitle.Foreground = secondaryBrush;
         _statusText.Foreground = secondaryBrush;
 
-        var cardFill = ThemePalette.Brush(_backdropActive ? WithAlpha(_theme.CardBg, 175) : _theme.CardBg);
+        foreach (var icon in _captionIcons)
+            icon.Stroke = secondaryBrush;
+
+        var cardFill = ThemePalette.Brush(_backdropActive ? ThemePalette.WithAlpha(_theme.CardBg, 178) : _theme.CardBg);
         foreach (var card in _settingCards)
         {
             card.Background = cardFill;
             card.BorderBrush = surfaceBorder;
         }
 
+        foreach (var shell in _segmentedShells)
+        {
+            shell.Background = ctrlBg;
+            shell.BorderBrush = ctrlBorder;
+        }
+
+        if (_osdMonitorFrame is not null)
+        {
+            _osdMonitorFrame.Background = ThemePalette.Brush(_theme.CanvasBg);
+            _osdMonitorFrame.BorderBrush = ctrlBorder;
+        }
+
+        if (_monitorsTopologyCanvasBorder is not null)
+        {
+            _monitorsTopologyCanvasBorder.Background = ThemePalette.Brush(_theme.CanvasBg);
+            _monitorsTopologyCanvasBorder.BorderBrush = surfaceBorder;
+        }
+
+        _animDurationBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _animDurationBadgeText.Foreground = accentBrush;
+
+        foreach (var pill in _durationPresetPills.Concat(_runningAppChips))
+        {
+            pill.Background = ctrlBg;
+            pill.BorderBrush = ctrlBorder;
+        }
+
+        foreach (var h in _groupHeaders)
+            h.Foreground = accentBrush;
         foreach (var lbl in _primaryLabels)
             lbl.Foreground = primaryBrush;
         foreach (var lbl in _secondaryLabels)
@@ -652,25 +1402,13 @@ public sealed class SettingsWindow : Window
             toggle.Foreground = accentTextBrush;
         }
 
-        foreach (var (t, card) in _themeSwatches)
+        foreach (var (t, parts) in _themeSwatches)
         {
             bool selected = t == _selectedTheme;
             var pal = ThemeManager.GetPalette(t);
-            card.BorderBrush = ThemePalette.Brush(selected ? _theme.Accent : pal.SurfaceBorder);
-            card.BorderThickness = new Thickness(selected ? 2.5 : 1);
-        }
-
-        foreach (var box in new[]
-        {
-            _nextWsBox, _prevWsBox, _swapNextWsBox, _swapPrevWsBox,
-            _nextMonBox, _prevMonBox, _togglePinBox, _overviewBox,
-            _toggleModeBox, _restoreAllBox, _pinnedProcsBox, _ignoredProcsBox
-        })
-        {
-            box.Background = ctrlBg;
-            box.Foreground = primaryBrush;
-            box.CaretBrush = primaryBrush;
-            box.BorderBrush = ctrlBorder;
+            parts.Card.BorderBrush = ThemePalette.Brush(selected ? _theme.Accent : pal.SurfaceBorder);
+            parts.Card.BorderThickness = new Thickness(selected ? 2.5 : 1);
+            parts.CheckBadge.Visibility = selected ? Visibility.Visible : Visibility.Hidden;
         }
 
         foreach (var btn in _secondaryButtons)
@@ -685,6 +1423,7 @@ public sealed class SettingsWindow : Window
         _saveButton.BorderBrush = accentBrush;
 
         UpdateNavHighlights();
+        UpdateAllSelectorsVisuals();
     }
 
     private Border CreateSettingCard(string title, string description, UIElement control)
@@ -696,7 +1435,7 @@ public sealed class SettingsWindow : Window
         var textStack = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 18, 0)
+            Margin = new Thickness(0, 0, 20, 0)
         };
 
         var titleTxt = new TextBlock
@@ -728,10 +1467,10 @@ public sealed class SettingsWindow : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(9),
+            CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 12, 16, 12),
-            Margin = new Thickness(0, 0, 0, 8),
+            Padding = new Thickness(16, 13, 16, 13),
+            Margin = new Thickness(0, 0, 0, 9),
             Child = grid
         };
         _settingCards.Add(card);
@@ -744,10 +1483,10 @@ public sealed class SettingsWindow : Window
 
         var trackFactory = new FrameworkElementFactory(typeof(Border), "Track");
         trackFactory.SetValue(WidthProperty, 44.0);
-        trackFactory.SetValue(HeightProperty, 22.0);
-        trackFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
+        trackFactory.SetValue(HeightProperty, 24.0);
+        trackFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(12));
         trackFactory.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        trackFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(45, 160, 170, 190)));
+        trackFactory.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(40, 160, 170, 190)));
         trackFactory.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush")
         {
             RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent)
@@ -760,7 +1499,7 @@ public sealed class SettingsWindow : Window
         thumbFactory.SetValue(Border.BackgroundProperty, Brushes.White);
         thumbFactory.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Left);
         thumbFactory.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        thumbFactory.SetValue(MarginProperty, new Thickness(2.5, 0, 2.5, 0));
+        thumbFactory.SetValue(MarginProperty, new Thickness(3, 0, 3, 0));
 
         trackFactory.AppendChild(thumbFactory);
         template.VisualTree = trackFactory;
@@ -795,34 +1534,30 @@ public sealed class SettingsWindow : Window
             .Select(kv => kv.Key)
             .ToList();
 
-        _selectedBackdrop = Enum.TryParse<WindowBackdrop>(_backdropCombo.SelectedItem?.ToString(), out var bd)
-            ? bd
-            : WindowBackdrop.Acrylic;
-
         var updated = new AppConfig
         {
-            Mode = Enum.TryParse<WorkspaceMode>(_modeCombo.SelectedItem?.ToString(), out var m) ? m : WorkspaceMode.Independent,
-            TargetMode = Enum.TryParse<MonitorTargetMode>(_targetCombo.SelectedItem?.ToString(), out var t) ? t : MonitorTargetMode.Cursor,
-            WorkspaceCount = int.TryParse(_countCombo.SelectedItem?.ToString(), out var c) ? c : 4,
+            Mode = _selectedMode,
+            TargetMode = _selectedTarget,
+            WorkspaceCount = _selectedWorkspaceCount,
             WrapAround = _wrapAroundToggle.IsChecked ?? true,
             Theme = _selectedTheme,
             Backdrop = _selectedBackdrop,
             ShowOsd = _showOsdToggle.IsChecked ?? true,
-            OsdPosition = Enum.TryParse<OsdPosition>(_osdPosCombo.SelectedItem?.ToString(), out var op) ? op : OsdPosition.Bottom,
-            OsdOrientation = Enum.TryParse<OsdOrientation>(_osdOrientCombo.SelectedItem?.ToString(), out var oo) ? oo : OsdOrientation.Auto,
+            OsdPosition = _selectedOsdPos,
+            OsdOrientation = _selectedOsdOrient,
             ShowPersistentBar = _showBarToggle.IsChecked ?? false,
             AutoHidePersistentBar = _autoHideBarToggle.IsChecked ?? false,
-            PersistentBarPosition = Enum.TryParse<BarPosition>(_barPosCombo.SelectedItem?.ToString(), out var bp) ? bp : BarPosition.Bottom,
-            AnimationStyle = Enum.TryParse<SwitchAnimationStyle>(_animStyleCombo.SelectedItem?.ToString(), out var anim) ? anim : SwitchAnimationStyle.Slide,
-            AnimationDurationMs = int.TryParse(_animDurationCombo.Text.Trim(), out var dur) ? dur : 180,
+            PersistentBarPosition = _selectedBarPos,
+            AnimationStyle = _selectedAnimStyle,
+            AnimationDurationMs = (int)Math.Round(_animDurationSlider.Value),
             StartWithWindows = _startupToggle.IsChecked ?? false,
             SaveAndRestoreSession = _saveSessionToggle.IsChecked ?? true,
             DisabledMonitors = disabledMonitors,
             Keybinds = new KeybindConfig
             {
-                SwitchModifier = _switchModCombo.Text.Trim(),
-                MoveModifier = _moveModCombo.Text.Trim(),
-                SwapModifier = _swapModCombo.Text.Trim(),
+                SwitchModifier = _switchModCombo.SelectedItem?.ToString() ?? "Alt",
+                MoveModifier = _moveModCombo.SelectedItem?.ToString() ?? "Alt+Shift",
+                SwapModifier = _swapModCombo.SelectedItem?.ToString() ?? "Ctrl+Alt",
                 NextWorkspace = _nextWsBox.Text.Trim(),
                 PrevWorkspace = _prevWsBox.Text.Trim(),
                 SwapNextWorkspace = _swapNextWsBox.Text.Trim(),
@@ -846,6 +1581,7 @@ public sealed class SettingsWindow : Window
         var warnings = _onSaveAndApply(updated);
 
         _theme = ThemeManager.GetPalette(_selectedTheme);
+        ThemeManager.ApplyToApplicationResources(_selectedTheme);
         ApplyWindowBackdrop();
         ApplyThemeInPlace();
 
@@ -864,28 +1600,27 @@ public sealed class SettingsWindow : Window
     private void ResetDefaults()
     {
         var def = new AppConfig();
-        _modeCombo.SelectedItem = def.Mode.ToString();
-        _targetCombo.SelectedItem = def.TargetMode.ToString();
-        _countCombo.SelectedItem = def.WorkspaceCount.ToString();
+        _selectedMode = def.Mode;
+        _selectedTarget = def.TargetMode;
+        _selectedWorkspaceCount = def.WorkspaceCount;
         _wrapAroundToggle.IsChecked = def.WrapAround;
         _selectedTheme = def.Theme;
         _selectedBackdrop = def.Backdrop;
-        _backdropCombo.SelectedItem = def.Backdrop.ToString();
         _showOsdToggle.IsChecked = def.ShowOsd;
-        _osdPosCombo.SelectedItem = def.OsdPosition.ToString();
-        _osdOrientCombo.SelectedItem = def.OsdOrientation.ToString();
+        _selectedOsdPos = def.OsdPosition;
+        _selectedOsdOrient = def.OsdOrientation;
         _showBarToggle.IsChecked = def.ShowPersistentBar;
         _autoHideBarToggle.IsChecked = def.AutoHidePersistentBar;
-        _barPosCombo.SelectedItem = def.PersistentBarPosition.ToString();
-        _animStyleCombo.SelectedItem = def.AnimationStyle.ToString();
-        _animDurationCombo.Text = def.AnimationDurationMs.ToString();
+        _selectedBarPos = def.PersistentBarPosition;
+        _selectedAnimStyle = def.AnimationStyle;
+        _animDurationSlider.Value = def.AnimationDurationMs;
         _startupToggle.IsChecked = def.StartWithWindows;
         _saveSessionToggle.IsChecked = def.SaveAndRestoreSession;
         foreach (var toggle in _monitorToggles.Values)
             toggle.IsChecked = true;
-        _switchModCombo.Text = def.Keybinds.SwitchModifier;
-        _moveModCombo.Text = def.Keybinds.MoveModifier;
-        _swapModCombo.Text = def.Keybinds.SwapModifier;
+        SelectComboValue(_switchModCombo, def.Keybinds.SwitchModifier);
+        SelectComboValue(_moveModCombo, def.Keybinds.MoveModifier);
+        SelectComboValue(_swapModCombo, def.Keybinds.SwapModifier);
         _nextWsBox.Text = def.Keybinds.NextWorkspace;
         _prevWsBox.Text = def.Keybinds.PrevWorkspace;
         _swapNextWsBox.Text = def.Keybinds.SwapNextWorkspace;
@@ -900,12 +1635,11 @@ public sealed class SettingsWindow : Window
         _ignoredProcsBox.Text = string.Empty;
 
         _theme = ThemeManager.GetPalette(_selectedTheme);
+        ThemeManager.ApplyToApplicationResources(_selectedTheme);
         ApplyWindowBackdrop();
         ApplyThemeInPlace();
         _statusText.Text = "Defaults restored. Click Save & Apply to confirm.";
     }
-
-    private static Color WithAlpha(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
 
     private static string FormatEnumName(string raw)
     {
@@ -924,56 +1658,69 @@ public sealed class SettingsWindow : Window
            .Distinct(StringComparer.OrdinalIgnoreCase)
            .ToList();
 
-    private static ComboBox CreateCombo(IEnumerable<string> items, string selected, bool editable = false)
+    private static ComboBox CreateModifierCombo(string selected)
     {
-        var combo = new ComboBox
-        {
-            IsEditable = editable,
-            Width = 175,
-            Height = 30,
-            VerticalContentAlignment = VerticalAlignment.Center
-        };
-        foreach (var item in items)
+        var combo = new ComboBox { Width = 175 };
+        foreach (var item in ModifierPresets)
             combo.Items.Add(item);
 
-        if (editable)
-            combo.Text = selected;
-        else
-            combo.SelectedItem = selected;
-
+        SelectComboValue(combo, selected);
         return combo;
+    }
+
+    private static void SelectComboValue(ComboBox combo, string value)
+    {
+        if (!string.IsNullOrWhiteSpace(value) && !combo.Items.Contains(value))
+            combo.Items.Add(value);
+        combo.SelectedItem = value;
     }
 
     private static TextBox CreateTextBox(string initialValue, string tooltip) => new()
     {
         Text = initialValue,
-        Width = 220,
-        Height = 30,
-        VerticalContentAlignment = VerticalAlignment.Center,
-        Padding = new Thickness(9, 0, 9, 0),
+        Width = 230,
+        Height = 32,
         ToolTip = tooltip
     };
 
     private static TextBox CreateHotkeyBox(string initialValue)
     {
+        string previousValue = initialValue;
         var box = new TextBox
         {
             Text = initialValue,
             Width = 175,
-            Height = 30,
+            Height = 32,
             IsReadOnly = true,
             HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            FontWeight = FontWeights.Medium,
-            Padding = new Thickness(8, 0, 8, 0),
+            FontWeight = FontWeights.SemiBold,
             Cursor = Cursors.Hand,
-            ToolTip = "Click and press a key combination"
+            ToolTip = "Click and press a key combination (Esc to cancel)"
+        };
+
+        box.GotKeyboardFocus += (_, _) =>
+        {
+            previousValue = box.Text;
+            box.Text = "Press keys...";
+        };
+
+        box.LostKeyboardFocus += (_, _) =>
+        {
+            if (box.Text == "Press keys...")
+                box.Text = previousValue;
         };
 
         box.PreviewKeyDown += (_, e) =>
         {
             e.Handled = true;
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+            if (key == Key.Escape)
+            {
+                box.Text = previousValue;
+                Keyboard.ClearFocus();
+                return;
+            }
 
             if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
                 or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
@@ -983,13 +1730,15 @@ public sealed class SettingsWindow : Window
             if (mods == ModifierKeys.None)
                 return;
 
-            box.Text = HotkeyParser.FormatKeyCombo(mods, key);
+            previousValue = HotkeyParser.FormatKeyCombo(mods, key);
+            box.Text = previousValue;
+            Keyboard.ClearFocus();
         };
 
         return box;
     }
 
-    private static Button CreateRoundedButton(string text)
+    private static Button CreateRoundedButton(string text, string? iconPath = null)
     {
         var template = new ControlTemplate(typeof(Button));
         var borderFactory = new FrameworkElementFactory(typeof(Border));
@@ -1005,12 +1754,38 @@ public sealed class SettingsWindow : Window
         borderFactory.AppendChild(contentFactory);
         template.VisualTree = borderFactory;
 
+        object contentObj = text;
+        if (!string.IsNullOrEmpty(iconPath))
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var icon = new WpfPath
+            {
+                Data = Geometry.Parse(iconPath),
+                StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                Width = 13,
+                Height = 13,
+                Stretch = Stretch.Uniform,
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            icon.SetBinding(WpfShape.StrokeProperty, new System.Windows.Data.Binding("Foreground")
+            {
+                RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1)
+            });
+            sp.Children.Add(icon);
+            sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+            contentObj = sp;
+        }
+
         var btn = new Button
         {
-            Content = text,
-            Padding = new Thickness(14, 7, 14, 7),
+            Content = contentObj,
+            Padding = new Thickness(14, 7.5, 14, 7.5),
             FontSize = 12.5,
-            FontWeight = FontWeights.Medium,
+            FontWeight = FontWeights.SemiBold,
             Cursor = Cursors.Hand,
             BorderThickness = new Thickness(1),
             Template = template
