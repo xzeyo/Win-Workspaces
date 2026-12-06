@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
@@ -231,6 +232,16 @@ public sealed class WorkspaceOverviewWindow : Window
                 Child = cardBody
             };
 
+            card.MouseEnter += (_, _) =>
+            {
+                if (!isActive)
+                    card.BorderBrush = ThemePalette.Brush(_theme.Accent);
+            };
+            card.MouseLeave += (_, _) =>
+            {
+                if (!isActive)
+                    card.BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder);
+            };
             card.MouseLeftButtonUp += (_, _) =>
             {
                 Close();
@@ -254,7 +265,15 @@ public sealed class WorkspaceOverviewWindow : Window
             BorderBrush = ThemePalette.Brush(_theme.SurfaceBorder),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(16),
+            Padding = new Thickness(18),
+            Margin = new Thickness(14),
+            Effect = new DropShadowEffect
+            {
+                BlurRadius = 26,
+                ShadowDepth = 6,
+                Opacity = 0.5,
+                Color = Colors.Black
+            },
             Child = root
         };
     }

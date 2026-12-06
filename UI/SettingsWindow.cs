@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
@@ -12,12 +14,16 @@ public sealed class SettingsWindow : Window
     private readonly ConfigManager _configManager;
     private readonly MonitorManager _monitors;
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
+    private AppTheme _currentThemeEnum;
     private ThemePalette _theme;
 
     private readonly TextBlock _titleBlock;
+    private readonly TextBlock _subtitleBlock;
+    private readonly List<Border> _sectionCards = [];
     private readonly List<TextBlock> _sectionHeaders = [];
     private readonly List<TextBlock> _rowLabels = [];
     private readonly List<Button> _secondaryButtons = [];
+    private readonly Border _footerBar;
     private readonly Button _saveButton;
 
     private readonly ComboBox _modeCombo;
@@ -70,21 +76,32 @@ public sealed class SettingsWindow : Window
 
         _monitors.Refresh();
         var cfg = configManager.Current;
+        _currentThemeEnum = cfg.Theme;
         _theme = ThemeManager.GetPalette(cfg.Theme);
 
-        Title = "Workspaces Settings";
-        Width = 510;
-        MaxHeight = 760;
-        SizeToContent = SizeToContent.Height;
-        ResizeMode = ResizeMode.NoResize;
+        Title = "Workspaces — Settings";
+        Width = 540;
+        Height = 720;
+        MinWidth = 500;
+        MinHeight = 560;
+        ResizeMode = ResizeMode.CanMinimize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
+
+        TrySetWindowIcon();
 
         _titleBlock = new TextBlock
         {
-            Text = "Workspaces Settings",
-            FontSize = 18,
-            FontWeight = FontWeights.Bold,
-            Margin = new Thickness(0, 0, 0, 12)
+            Text = "Workspaces",
+            FontSize = 22,
+            FontWeight = FontWeights.SemiBold
+        };
+
+        _subtitleBlock = new TextBlock
+        {
+            Text = "Per-monitor virtual workspaces for Windows",
+            FontSize = 12,
+            Margin = new Thickness(0, 2, 0, 14)
         };
 
         _modeCombo = CreateCombo(["Independent", "Global"], cfg.Mode.ToString());
@@ -110,7 +127,7 @@ public sealed class SettingsWindow : Window
             var m = _monitors.Monitors[i];
             string primaryTag = m.IsPrimary ? " [Primary]" : "";
             string orientation = m.Bounds.Height > m.Bounds.Width ? "Portrait" : "Landscape";
-            string label = $"Monitor {i + 1}{primaryTag} ({m.Bounds.Width}x{m.Bounds.Height}, {orientation})";
+            string label = $"Monitor {i + 1}{primaryTag}  •  {m.Bounds.Width}×{m.Bounds.Height} ({orientation})";
             _monitorChecks[m.DeviceName] = CreateCheck(label, !disabledSet.Contains(m.DeviceName));
         }
 
@@ -131,24 +148,61 @@ public sealed class SettingsWindow : Window
 
         _statusText = new TextBlock
         {
-            FontSize = 11.5,
+            FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 0)
+            Margin = new Thickness(0, 4, 0, 0)
         };
 
-        _saveButton = CreateButton("Save & Apply", isPrimary: true);
+        _saveButton = CreateRoundedButton("Save & Apply");
         _saveButton.Click += (_, _) => SaveAndApply();
+
+        _footerBar = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(20, 12, 20, 14)
+        };
 
         Content = BuildLayout();
         ApplyThemeInPlace();
+
+        SourceInitialized += (_, _) => ApplyTitleBarTheme();
+    }
+
+    private void TrySetWindowIcon()
+    {
+        try
+        {
+            Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/app.ico"));
+        }
+        catch
+        {
+            // Fallback to default icon
+        }
+    }
+
+    private void ApplyTitleBarTheme()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            int dark = _currentThemeEnum == AppTheme.Light ? 0 : 1;
+            NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch
+        {
+            // Ignore on older Windows versions
+        }
     }
 
     private void ApplyThemeInPlace()
     {
         var primaryBrush = ThemePalette.Brush(_theme.TextPrimary);
+        var secondaryBrush = ThemePalette.Brush(_theme.TextSecondary);
         var accentBrush = ThemePalette.Brush(_theme.Accent);
         var accentTextBrush = ThemePalette.Brush(_theme.AccentText);
         var surfaceBorder = ThemePalette.Brush(_theme.SurfaceBorder);
+        var cardBg = ThemePalette.Brush(_theme.CardBg);
         var ctrlBg = ThemePalette.Brush(_theme.ControlBg);
         var ctrlBorder = ThemePalette.Brush(_theme.ControlBorder);
         var secBtnBg = ThemePalette.Brush(_theme.SecondaryButtonBg);
@@ -156,6 +210,16 @@ public sealed class SettingsWindow : Window
         Background = ThemePalette.Brush(_theme.WindowBg);
         Foreground = primaryBrush;
         _titleBlock.Foreground = primaryBrush;
+        _subtitleBlock.Foreground = secondaryBrush;
+
+        _footerBar.Background = ThemePalette.Brush(_theme.SurfaceBg);
+        _footerBar.BorderBrush = surfaceBorder;
+
+        foreach (var card in _sectionCards)
+        {
+            card.Background = cardBg;
+            card.BorderBrush = surfaceBorder;
+        }
 
         foreach (var h in _sectionHeaders)
             h.Foreground = accentBrush;
@@ -183,52 +247,55 @@ public sealed class SettingsWindow : Window
 
         _saveButton.Foreground = accentTextBrush;
         _saveButton.Background = accentBrush;
-        _saveButton.BorderBrush = surfaceBorder;
+        _saveButton.BorderBrush = accentBrush;
+
+        ApplyTitleBarTheme();
     }
 
     private UIElement BuildLayout()
     {
-        var form = new StackPanel { Margin = new Thickness(20, 16, 20, 12) };
+        var form = new StackPanel { Margin = new Thickness(20, 18, 20, 14) };
 
         form.Children.Add(_titleBlock);
+        form.Children.Add(_subtitleBlock);
 
-        form.Children.Add(CreateSectionHeader("General"));
-        form.Children.Add(CreateRow("Workspace Mode", _modeCombo));
-        form.Children.Add(CreateRow("Active Monitor Target", _targetCombo));
-        form.Children.Add(CreateRow("Workspaces per Monitor", _countCombo));
-        form.Children.Add(_wrapAroundCheck);
-        form.Children.Add(_startupCheck);
-        form.Children.Add(_saveSessionCheck);
+        form.Children.Add(CreateSectionCard("General",
+            CreateRow("Workspace Mode", _modeCombo),
+            CreateRow("Active Monitor Target", _targetCombo),
+            CreateRow("Workspaces per Monitor", _countCombo),
+            _wrapAroundCheck,
+            _startupCheck,
+            _saveSessionCheck));
 
-        form.Children.Add(CreateSectionHeader("Themes, OSD & Animations"));
-        form.Children.Add(CreateRow("Color Theme", _themeCombo));
-        form.Children.Add(CreateRow("Switch Animation", _animStyleCombo));
-        form.Children.Add(CreateRow("Animation Duration (ms)", _animDurationCombo));
-        form.Children.Add(_showOsdCheck);
-        form.Children.Add(CreateRow("OSD Position", _osdPosCombo));
-        form.Children.Add(CreateRow("OSD Orientation", _osdOrientCombo));
-        form.Children.Add(_showBarCheck);
-        form.Children.Add(CreateRow("Persistent Bar Position", _barPosCombo));
+        form.Children.Add(CreateSectionCard("Appearance, OSD & Animations",
+            CreateRow("Color Theme", _themeCombo),
+            CreateRow("Switch Animation", _animStyleCombo),
+            CreateRow("Animation Duration (ms)", _animDurationCombo),
+            _showOsdCheck,
+            CreateRow("OSD Position", _osdPosCombo),
+            CreateRow("OSD Orientation", _osdOrientCombo),
+            _showBarCheck,
+            CreateRow("Persistent Bar Position", _barPosCombo)));
 
-        form.Children.Add(CreateSectionHeader("Enabled Monitors (Uncheck to disable workspaces)"));
-        foreach (var check in _monitorChecks.Values)
-            form.Children.Add(check);
+        var monitorItems = _monitorChecks.Values.Cast<UIElement>().ToArray();
+        if (monitorItems.Length > 0)
+            form.Children.Add(CreateSectionCard("Enabled Monitors (Uncheck to disable)", monitorItems));
 
-        form.Children.Add(CreateSectionHeader("Keybinds (Click box and press combo)"));
-        form.Children.Add(CreateRow("Switch Workspace (+ 1..N)", _switchModCombo));
-        form.Children.Add(CreateRow("Move Window (+ 1..N)", _moveModCombo));
-        form.Children.Add(CreateRow("Next Workspace", _nextWsBox));
-        form.Children.Add(CreateRow("Previous Workspace", _prevWsBox));
-        form.Children.Add(CreateRow("Move Window to Next Monitor", _nextMonBox));
-        form.Children.Add(CreateRow("Move Window to Prev Monitor", _prevMonBox));
-        form.Children.Add(CreateRow("Pin / Unpin Active Window", _togglePinBox));
-        form.Children.Add(CreateRow("Workspace Overview", _overviewBox));
-        form.Children.Add(CreateRow("Toggle Independent / Global", _toggleModeBox));
-        form.Children.Add(CreateRow("Restore All Windows", _restoreAllBox));
+        form.Children.Add(CreateSectionCard("Keybinds (Click box and press combo)",
+            CreateRow("Switch Workspace (+ 1..N)", _switchModCombo),
+            CreateRow("Move Window (+ 1..N)", _moveModCombo),
+            CreateRow("Next Workspace", _nextWsBox),
+            CreateRow("Previous Workspace", _prevWsBox),
+            CreateRow("Move Window to Next Monitor", _nextMonBox),
+            CreateRow("Move Window to Prev Monitor", _prevMonBox),
+            CreateRow("Pin / Unpin Active Window", _togglePinBox),
+            CreateRow("Workspace Overview", _overviewBox),
+            CreateRow("Toggle Independent / Global", _toggleModeBox),
+            CreateRow("Restore All Windows", _restoreAllBox)));
 
-        form.Children.Add(CreateSectionHeader("Process Rules (Comma-separated names)"));
-        form.Children.Add(CreateRow("Always Pinned Apps", _pinnedProcsBox));
-        form.Children.Add(CreateRow("Ignored Apps", _ignoredProcsBox));
+        form.Children.Add(CreateSectionCard("Process Rules (Comma-separated names)",
+            CreateRow("Always Pinned Apps", _pinnedProcsBox),
+            CreateRow("Ignored Apps", _ignoredProcsBox)));
 
         form.Children.Add(_statusText);
 
@@ -236,13 +303,12 @@ public sealed class SettingsWindow : Window
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 620,
             Content = form
         };
 
-        var buttonsRow = new DockPanel { Margin = new Thickness(20, 10, 20, 16) };
+        var buttonsRow = new DockPanel();
 
-        var openConfigBtn = CreateButton("Open config.json", isPrimary: false);
+        var openConfigBtn = CreateRoundedButton("Open config.json");
         openConfigBtn.Click += (_, _) =>
         {
             Process.Start(new ProcessStartInfo
@@ -261,7 +327,7 @@ public sealed class SettingsWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right
         };
 
-        var resetBtn = CreateButton("Reset Defaults", isPrimary: false);
+        var resetBtn = CreateRoundedButton("Reset Defaults");
         resetBtn.Margin = new Thickness(0, 0, 8, 0);
         resetBtn.Click += (_, _) => ResetDefaults();
         _secondaryButtons.Add(resetBtn);
@@ -270,11 +336,41 @@ public sealed class SettingsWindow : Window
         rightButtons.Children.Add(_saveButton);
         buttonsRow.Children.Add(rightButtons);
 
+        _footerBar.Child = buttonsRow;
+
         var wrapper = new DockPanel();
-        DockPanel.SetDock(buttonsRow, Dock.Bottom);
-        wrapper.Children.Add(buttonsRow);
+        DockPanel.SetDock(_footerBar, Dock.Bottom);
+        wrapper.Children.Add(_footerBar);
         wrapper.Children.Add(scroller);
         return wrapper;
+    }
+
+    private Border CreateSectionCard(string title, params UIElement[] children)
+    {
+        var stack = new StackPanel();
+        var header = new TextBlock
+        {
+            Text = title.ToUpperInvariant(),
+            FontSize = 10.5,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        _sectionHeaders.Add(header);
+        stack.Children.Add(header);
+
+        foreach (var child in children)
+            stack.Children.Add(child);
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 12, 14, 10),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = stack
+        };
+        _sectionCards.Add(card);
+        return card;
     }
 
     private void SaveAndApply()
@@ -329,6 +425,7 @@ public sealed class SettingsWindow : Window
 
         var warnings = _onSaveAndApply(updated);
 
+        _currentThemeEnum = selectedTheme;
         _theme = ThemeManager.GetPalette(selectedTheme);
         ApplyThemeInPlace();
 
@@ -388,25 +485,13 @@ public sealed class SettingsWindow : Window
     {
         Content = text,
         IsChecked = isChecked,
+        FontSize = 12.5,
         Margin = new Thickness(0, 4, 0, 6)
     };
 
-    private TextBlock CreateSectionHeader(string text)
-    {
-        var tb = new TextBlock
-        {
-            Text = text.ToUpperInvariant(),
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 10, 0, 8)
-        };
-        _sectionHeaders.Add(tb);
-        return tb;
-    }
-
     private Grid CreateRow(string label, UIElement control)
     {
-        var grid = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+        var grid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
 
@@ -430,7 +515,7 @@ public sealed class SettingsWindow : Window
         var combo = new ComboBox
         {
             IsEditable = editable,
-            Height = 27,
+            Height = 29,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         foreach (var item in items)
@@ -447,7 +532,7 @@ public sealed class SettingsWindow : Window
     private static TextBox CreateTextBox(string initialValue, string tooltip) => new()
     {
         Text = initialValue,
-        Height = 27,
+        Height = 29,
         VerticalContentAlignment = VerticalAlignment.Center,
         Padding = new Thickness(8, 0, 8, 0),
         ToolTip = tooltip
@@ -458,7 +543,7 @@ public sealed class SettingsWindow : Window
         var box = new TextBox
         {
             Text = initialValue,
-            Height = 27,
+            Height = 29,
             IsReadOnly = true,
             VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(8, 0, 8, 0),
@@ -484,11 +569,35 @@ public sealed class SettingsWindow : Window
         return box;
     }
 
-    private static Button CreateButton(string text, bool isPrimary) => new()
+    private static Button CreateRoundedButton(string text)
     {
-        Content = text,
-        Padding = new Thickness(12, 6, 12, 6),
-        Cursor = Cursors.Hand,
-        BorderThickness = new Thickness(1)
-    };
+        var template = new ControlTemplate(typeof(Button));
+        var borderFactory = new FrameworkElementFactory(typeof(Border));
+        borderFactory.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        borderFactory.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
+        borderFactory.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
+        borderFactory.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
+        borderFactory.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) });
+
+        var contentFactory = new FrameworkElementFactory(typeof(ContentPresenter));
+        contentFactory.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        contentFactory.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+        borderFactory.AppendChild(contentFactory);
+        template.VisualTree = borderFactory;
+
+        var btn = new Button
+        {
+            Content = text,
+            Padding = new Thickness(14, 7, 14, 7),
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            Cursor = Cursors.Hand,
+            BorderThickness = new Thickness(1),
+            Template = template
+        };
+
+        btn.MouseEnter += (_, _) => btn.Opacity = 0.88;
+        btn.MouseLeave += (_, _) => btn.Opacity = 1.0;
+        return btn;
+    }
 }

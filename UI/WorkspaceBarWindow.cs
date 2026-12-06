@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
@@ -59,7 +60,15 @@ public sealed class WorkspaceBarWindow : Window
         {
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(6, 4, 6, 4),
+            Padding = new Thickness(7, 5, 7, 5),
+            Margin = new Thickness(8),
+            Effect = new DropShadowEffect
+            {
+                BlurRadius = 14,
+                ShadowDepth = 3,
+                Opacity = 0.35,
+                Color = Colors.Black
+            },
             Child = _pillsPanel
         };
 
@@ -128,6 +137,8 @@ public sealed class WorkspaceBarWindow : Window
                 }
             };
 
+            pill.MouseEnter += (_, _) => { if (!isActive) pill.Opacity = 0.85; };
+            pill.MouseLeave += (_, _) => { pill.Opacity = 1.0; };
             pill.MouseLeftButtonUp += (_, _) => _onSelectWorkspace(_monitor.Handle, ws);
             _pillsPanel.Children.Add(pill);
         }

@@ -21,6 +21,7 @@ public static class NativeMethods
 
     public const uint GW_OWNER = 4;
     public const uint DWMWA_CLOAKED = 14;
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
     public const int WM_DISPLAYCHANGE = 0x007E;
@@ -148,6 +149,9 @@ public static class NativeMethods
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, uint dwAttribute, out int pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);

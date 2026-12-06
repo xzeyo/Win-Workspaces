@@ -16,6 +16,7 @@ public partial class App : System.Windows.Application
     private WorkspaceEngine _engine = null!;
     private HotkeyManager _hotkeys = null!;
     private Forms.NotifyIcon _trayIcon = null!;
+    private Icon? _customTrayIcon;
 
     private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
     private readonly Dictionary<IntPtr, WorkspaceBarWindow> _barsByMonitor = [];
@@ -81,6 +82,7 @@ public partial class App : System.Windows.Application
     private List<string> ApplyConfiguration(AppConfig cfg)
     {
         _engine.ApplyConfig(cfg);
+        UpdateTrayTooltip();
         SyncPersistentBars();
         return RegisterConfiguredHotkeys(cfg);
     }
@@ -319,12 +321,47 @@ public partial class App : System.Windows.Application
         _config.Current.Mode = nextMode;
         _config.Save(_config.Current, notify: false);
         _engine.SetMode(nextMode);
+        UpdateTrayTooltip();
         _trayIcon.ShowBalloonTip(1500, "Workspaces", $"Mode: {nextMode}", Forms.ToolTipIcon.Info);
+    }
+
+    private Icon LoadAppIcon()
+    {
+        try
+        {
+            var streamInfo = GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico"));
+            if (streamInfo?.Stream is not null)
+            {
+                using var stream = streamInfo.Stream;
+                _customTrayIcon = new Icon(stream);
+                return _customTrayIcon;
+            }
+        }
+        catch
+        {
+            // Fallback to default icon
+        }
+        return SystemIcons.Application;
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_trayIcon is not null)
+            _trayIcon.Text = $"Workspaces — {_engine.Mode}";
     }
 
     private void SetupTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
+
+        var headerItem = new Forms.ToolStripMenuItem("Workspaces")
+        {
+            Enabled = false,
+            Font = new Font(menu.Font, System.Drawing.FontStyle.Bold)
+        };
+        menu.Items.Add(headerItem);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+
         menu.Items.Add("Workspace Overview", null, (_, _) => ToggleOverview());
         menu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
@@ -336,8 +373,8 @@ public partial class App : System.Windows.Application
 
         _trayIcon = new Forms.NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "Workspaces",
+            Icon = LoadAppIcon(),
+            Text = $"Workspaces — {_engine.Mode}",
             ContextMenuStrip = menu,
             Visible = true
         };
@@ -363,6 +400,7 @@ public partial class App : System.Windows.Application
         _settingsWindow?.Close();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
+        _customTrayIcon?.Dispose();
         base.OnExit(e);
     }
 }
