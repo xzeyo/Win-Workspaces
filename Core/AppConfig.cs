@@ -7,6 +7,7 @@ public sealed class AppConfig
     public int WorkspaceCount { get; set; } = 4;
     public bool WrapAround { get; set; } = true;
     public AppTheme Theme { get; set; } = AppTheme.Midnight;
+    public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.Acrylic;
     public bool ShowOsd { get; set; } = true;
     public OsdPosition OsdPosition { get; set; } = OsdPosition.Bottom;
     public OsdOrientation OsdOrientation { get; set; } = OsdOrientation.Auto;

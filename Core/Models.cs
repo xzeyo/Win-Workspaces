@@ -18,7 +18,19 @@ public enum SwitchAnimationStyle
 {
     None,
     Fade,
-    Slide
+    Slide,
+    SlideVertical,
+    SlideAuto,
+    Zoom,
+    SlideZoom
+}
+
+public enum WindowBackdrop
+{
+    Acrylic,
+    Mica,
+    MicaAlt,
+    Solid
 }
 
 public enum BarPosition

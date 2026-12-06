@@ -11,11 +11,15 @@ namespace Workspaces.UI;
 
 public sealed class WorkspaceTransitionOverlay : Window
 {
+    private readonly MonitorState _monitor;
     private readonly Image _snapshotImage;
     private readonly TranslateTransform _slideTransform;
+    private readonly ScaleTransform _scaleTransform;
 
     private WorkspaceTransitionOverlay(MonitorState monitor, BitmapSource snapshot)
     {
+        _monitor = monitor;
+
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -30,12 +34,19 @@ public sealed class WorkspaceTransitionOverlay : Window
         Width = monitor.WorkArea.Width / scale;
         Height = monitor.WorkArea.Height / scale;
 
+        _scaleTransform = new ScaleTransform(1.0, 1.0);
         _slideTransform = new TranslateTransform(0, 0);
+
+        var group = new TransformGroup();
+        group.Children.Add(_scaleTransform);
+        group.Children.Add(_slideTransform);
+
         _snapshotImage = new Image
         {
             Source = snapshot,
             Stretch = Stretch.Fill,
-            RenderTransform = _slideTransform
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = group
         };
 
         Content = new Grid
@@ -92,21 +103,77 @@ public sealed class WorkspaceTransitionOverlay : Window
         var duration = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 60, 600));
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-        if (style == SwitchAnimationStyle.Slide)
-        {
-            double targetX = direction >= 0 ? -Width : Width;
-            var slide = new DoubleAnimation(0, targetX, duration) { EasingFunction = ease };
-            var fade = new DoubleAnimation(1.0, 0.15, duration) { EasingFunction = ease };
-            slide.Completed += (_, _) => Close();
+        bool isPortrait = _monitor.Bounds.Height > _monitor.Bounds.Width;
+        var effectiveStyle = style == SwitchAnimationStyle.SlideAuto
+            ? (isPortrait ? SwitchAnimationStyle.SlideVertical : SwitchAnimationStyle.Slide)
+            : style;
 
-            _slideTransform.BeginAnimation(TranslateTransform.XProperty, slide);
-            BeginAnimation(OpacityProperty, fade);
-        }
-        else
+        switch (effectiveStyle)
         {
-            var fade = new DoubleAnimation(1.0, 0.0, duration) { EasingFunction = ease };
-            fade.Completed += (_, _) => Close();
-            BeginAnimation(OpacityProperty, fade);
+            case SwitchAnimationStyle.Slide:
+            {
+                double targetX = direction >= 0 ? -Width : Width;
+                var slide = new DoubleAnimation(0, targetX, duration) { EasingFunction = ease };
+                var fade = new DoubleAnimation(1.0, 0.12, duration) { EasingFunction = ease };
+                slide.Completed += (_, _) => Close();
+
+                _slideTransform.BeginAnimation(TranslateTransform.XProperty, slide);
+                BeginAnimation(OpacityProperty, fade);
+                break;
+            }
+            case SwitchAnimationStyle.SlideVertical:
+            {
+                double targetY = direction >= 0 ? -Height : Height;
+                var slide = new DoubleAnimation(0, targetY, duration) { EasingFunction = ease };
+                var fade = new DoubleAnimation(1.0, 0.12, duration) { EasingFunction = ease };
+                slide.Completed += (_, _) => Close();
+
+                _slideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+                BeginAnimation(OpacityProperty, fade);
+                break;
+            }
+            case SwitchAnimationStyle.Zoom:
+            {
+                var scaleAnim = new DoubleAnimation(1.0, 0.92, duration) { EasingFunction = ease };
+                var fade = new DoubleAnimation(1.0, 0.0, duration) { EasingFunction = ease };
+                fade.Completed += (_, _) => Close();
+
+                _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, scaleAnim);
+                _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, scaleAnim);
+                BeginAnimation(OpacityProperty, fade);
+                break;
+            }
+            case SwitchAnimationStyle.SlideZoom:
+            {
+                var scaleAnim = new DoubleAnimation(1.0, 0.94, duration) { EasingFunction = ease };
+                var fade = new DoubleAnimation(1.0, 0.0, duration) { EasingFunction = ease };
+
+                if (isPortrait)
+                {
+                    double targetY = direction >= 0 ? -Height * 0.35 : Height * 0.35;
+                    var slide = new DoubleAnimation(0, targetY, duration) { EasingFunction = ease };
+                    _slideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+                }
+                else
+                {
+                    double targetX = direction >= 0 ? -Width * 0.35 : Width * 0.35;
+                    var slide = new DoubleAnimation(0, targetX, duration) { EasingFunction = ease };
+                    _slideTransform.BeginAnimation(TranslateTransform.XProperty, slide);
+                }
+
+                fade.Completed += (_, _) => Close();
+                _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, scaleAnim);
+                _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, scaleAnim);
+                BeginAnimation(OpacityProperty, fade);
+                break;
+            }
+            default: // Fade
+            {
+                var fade = new DoubleAnimation(1.0, 0.0, duration) { EasingFunction = ease };
+                fade.Completed += (_, _) => Close();
+                BeginAnimation(OpacityProperty, fade);
+                break;
+            }
         }
     }
 
