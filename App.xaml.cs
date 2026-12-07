@@ -14,6 +14,7 @@ public partial class App : System.Windows.Application
     private Mutex? _instanceMutex;
     private ConfigManager _config = null!;
     private SessionManager _session = null!;
+    private HiddenWindowJournal _journal = null!;
     private MonitorManager _monitors = null!;
     private WindowTracker _tracker = null!;
     private WorkspaceEngine _engine = null!;
@@ -57,9 +58,12 @@ public partial class App : System.Windows.Application
             _ = Task.Run(() => _session.Save(snapshot));
         };
         _session = new SessionManager();
+        _journal = new HiddenWindowJournal();
+        int recoveredCount = _journal.RecoverOrphanedHiddenWindows();
+
         _monitors = new MonitorManager();
         _tracker = new WindowTracker();
-        _engine = new WorkspaceEngine(_monitors, _tracker);
+        _engine = new WorkspaceEngine(_monitors, _tracker, _journal);
         _hotkeys = new HotkeyManager();
 
         ThemeManager.ApplyToApplicationResources(_config.Current.Theme);
@@ -87,6 +91,15 @@ public partial class App : System.Windows.Application
         }
 
         SetupTrayIcon();
+
+        if (recoveredCount > 0)
+        {
+            _trayIcon.ShowBalloonTip(
+                3500,
+                "Workspaces Crash Recovery",
+                $"Restored {recoveredCount} hidden {(recoveredCount == 1 ? "window" : "windows")} from a previous unexpected exit.",
+                Forms.ToolTipIcon.Info);
+        }
 
         if (_config.Current.Updates.CheckOnStartup)
             _ = CheckForUpdatesOnStartupAsync();
@@ -384,6 +397,15 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void ScheduleSessionSave()
+    {
+        if (!_config.Current.SaveAndRestoreSession)
+            return;
+
+        _sessionSaveTimer.Stop();
+        _sessionSaveTimer.Start();
+    }
+
     private void SaveSessionManual()
     {
         _session.Save(_engine.ExportSessionState());
@@ -431,6 +453,19 @@ public partial class App : System.Windows.Application
                 {
                     int activeWs = _engine.GetActiveWorkspace(monitorHandle);
                     _engine.SwapWorkspacesOnMonitor(monitorHandle, activeWs, targetWs, followActive: true);
+                    return _engine.GetOverviewForMonitor(monitorHandle);
+                },
+                (hwnd, targetWs) =>
+                {
+                    if (_engine.MoveWindowToWorkspace(hwnd, monitorHandle, targetWs))
+                        ScheduleSessionSave();
+                    return _engine.GetOverviewForMonitor(monitorHandle);
+                },
+                (hwnd, ws) => _engine.SwitchWorkspaceAndFocusWindow(monitorHandle, ws, hwnd),
+                hwnd =>
+                {
+                    if (_engine.TogglePinWindow(hwnd) is not null)
+                        ScheduleSessionSave();
                     return _engine.GetOverviewForMonitor(monitorHandle);
                 });
             _overviewWindow.Closed += (_, _) => _overviewWindow = null;

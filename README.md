@@ -11,7 +11,7 @@ Windows' built-in Virtual Desktops switch all monitors at once. **Workspaces** l
 * **Independent & Global Modes:** Switch workspaces on a single monitor (targeted by cursor or focused window) or sync all enabled monitors together (`Ctrl + Alt + M`).
 * **Workspace Content Swapping:** Swap all windows and focus history between workspaces via hotkeys (`Ctrl + Alt + 1..N`, `Alt + Shift + Right`/`Left`) or by right-clicking any workspace card in the Overview.
 * **Per-Monitor Control:** Auto-detects connected monitors (mixed DPI and portrait/landscape supported) with an interactive display topology map in Settings to enable or disable workspaces per monitor.
-* **Flat Blurred Workspace Overview (`Alt + O`):** Compact floating panel backed by single-pass native DWM Acrylic/Mica blur, showing scaled mini-layouts with app icons, pin indicators, `1–9` direct keyboard switching, and right-click workspace swapping—adapting automatically to horizontal and vertical monitors.
+* **Flat Blurred Workspace Overview (`Alt + O`):** Compact floating panel backed by single-pass native DWM Acrylic/Mica blur, showing scaled mini-layouts with app icons, **drag-and-drop window moving between workspaces**, click-to-focus windows, inline pin/unpin buttons, `1–9` direct keyboard switching, and right-click workspace swapping—adapting automatically to horizontal and vertical monitors.
 * **Switch Indicator (OSD) & Persistent Workspace Bar:**
   * Click-through switch OSD with configurable position (`Bottom`, `Top`, `Left`, `Right`, `Center`) and orientation (`Auto`, `Horizontal`, `Vertical`), using a slim profile on left/right edges.
   * Optional floating clickable workspace bar per monitor (`Top` or `Bottom`) with **Auto-Hide on hover** and **Workspace Hover Previews** showing a flat single-workspace mini-layout directly beneath (or above) the hovered pill.
@@ -21,7 +21,7 @@ Windows' built-in Virtual Desktops switch all monitors at once. **Workspaces** l
 * **Pinned Windows & App Rules:** Pin any window across all workspaces (`Alt + P`) or configure `PinnedProcesses` and `IgnoredProcesses` in Settings (including quick-add chips for currently running apps) or `config.json`.
 * **Session Save & Auto-Restore:** Debounced background saving to `session.json` restores window-to-workspace assignments on startup (toggleable in Settings, plus manual snapshot from the tray menu).
 * **In-App GitHub Releases Updater:** Automatically detects whether you are running the **Portable** or **Installed (Setup)** edition, checks GitHub Releases on startup or on demand, shows release notes and download progress, verifies the binary, and updates + relaunches seamlessly.
-* **Crash-Safe & Hot-Plug Ready:** Single-instance guard, automatic window restoration on exit or crash, monitor disconnect rescue, and per-workspace focus restoration.
+* **Crash-Safe & Hot-Plug Ready:** Single-instance guard, **disk-journaled hidden-window crash recovery (`hidden-journal.json`)** that rescues hidden apps even after a hard process kill, automatic window restoration on exit/crash, monitor disconnect rescue, and per-workspace focus restoration.
 
 ---
 

@@ -10,23 +10,53 @@ using Workspaces.Core;
 namespace Workspaces.UI;
 
 /// <summary>
-/// Simple, flat, modern floating workspace overview with real native DWM blur.
-/// Zero heavy shadows, zero full-screen scrims, crisp 1px borders, responsive for
-/// both horizontal and vertical (portrait) monitors.
+/// Simple, flat, modern floating workspace overview with real native DWM blur
+/// and interactive drag-and-drop window moving between workspaces.
 /// </summary>
 public sealed class WorkspaceOverviewWindow : Window
 {
+    private sealed record WorkspaceCardTarget(
+        int Workspace,
+        Border Card,
+        bool IsActive,
+        Brush IdleBg,
+        Brush IdleBorder,
+        TextBlock CountText,
+        string OriginalCountText);
+
+    private const double DragThresholdPx = 6.0;
+
     private readonly Action<int> _onSelectWorkspace;
+    private readonly Action<IntPtr, int>? _onSelectWindow;
     private readonly Func<int, WorkspaceOverviewData?>? _onSwapWithActive;
+    private readonly Func<IntPtr, int, WorkspaceOverviewData?>? _onMoveWindowToWorkspace;
+    private readonly Func<IntPtr, WorkspaceOverviewData?>? _onTogglePinWindow;
+
     private readonly ThemePalette _theme;
     private readonly WindowBackdrop _backdrop;
     private readonly int _windowOpacity;
     private readonly double _availW;
     private readonly double _availH;
     private readonly MonitorState _monitor;
+
     private readonly Border _rootFrame;
+    private readonly Grid _overlayHost;
+    private readonly ContentPresenter _layoutPresenter;
+    private readonly Canvas _dragLayer;
+
+    private readonly List<WorkspaceCardTarget> _workspaceCards = [];
+
     private int _workspaceCount;
     private bool _backdropActive;
+
+    // Pointer-captured drag state
+    private WindowSnapshot? _pressedWindow;
+    private int _pressedSourceWs;
+    private Border? _pressedTile;
+    private Point _pressPoint;
+    private bool _isDragging;
+    private Border? _dragGhost;
+    private int? _dropTargetWs;
 
     public WorkspaceOverviewWindow(
         WorkspaceOverviewData data,
@@ -34,10 +64,17 @@ public sealed class WorkspaceOverviewWindow : Window
         WindowBackdrop backdrop,
         int windowOpacity,
         Action<int> onSelectWorkspace,
-        Func<int, WorkspaceOverviewData?>? onSwapWithActive = null)
+        Func<int, WorkspaceOverviewData?>? onSwapWithActive = null,
+        Func<IntPtr, int, WorkspaceOverviewData?>? onMoveWindowToWorkspace = null,
+        Action<IntPtr, int>? onSelectWindow = null,
+        Func<IntPtr, WorkspaceOverviewData?>? onTogglePinWindow = null)
     {
         _onSelectWorkspace = onSelectWorkspace;
         _onSwapWithActive = onSwapWithActive;
+        _onMoveWindowToWorkspace = onMoveWindowToWorkspace;
+        _onSelectWindow = onSelectWindow;
+        _onTogglePinWindow = onTogglePinWindow;
+
         _theme = theme;
         _backdrop = backdrop;
         _windowOpacity = windowOpacity;
@@ -64,9 +101,18 @@ public sealed class WorkspaceOverviewWindow : Window
         {
             if (e.Key == Key.Escape)
             {
+                if (_isDragging)
+                {
+                    CancelDrag();
+                    e.Handled = true;
+                    return;
+                }
                 Close();
                 return;
             }
+
+            if (_isDragging)
+                return;
 
             int num = e.Key switch
             {
@@ -84,16 +130,33 @@ public sealed class WorkspaceOverviewWindow : Window
 
         Deactivated += (_, _) =>
         {
+            CancelDrag();
             if (IsVisible)
                 Close();
         };
+
+        _layoutPresenter = new ContentPresenter();
+        _dragLayer = new Canvas
+        {
+            IsHitTestVisible = false,
+            ClipToBounds = false
+        };
+
+        _overlayHost = new Grid();
+        _overlayHost.Children.Add(_layoutPresenter);
+        _overlayHost.Children.Add(_dragLayer);
+
+        _overlayHost.MouseMove += OnOverlayMouseMove;
+        _overlayHost.MouseLeftButtonUp += OnOverlayMouseLeftButtonUp;
+        _overlayHost.LostMouseCapture += (_, _) => CancelDrag();
 
         _rootFrame = new Border
         {
             BorderThickness = new Thickness(1),
             BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.SurfaceBorder, 75)),
             Padding = new Thickness(18, 16, 18, 16),
-            Background = Brushes.Transparent
+            Background = Brushes.Transparent,
+            Child = _overlayHost
         };
 
         Content = _rootFrame;
@@ -102,13 +165,13 @@ public sealed class WorkspaceOverviewWindow : Window
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             _backdropActive = WindowBackdropHelper.Apply(hwnd, this, _theme, _backdrop, _windowOpacity);
-            _rootFrame.Child = BuildFlatLayout(data);
+            RebuildOverview(data);
         };
 
         Loaded += (_, _) =>
         {
-            if (_rootFrame.Child is null)
-                _rootFrame.Child = BuildFlatLayout(data);
+            if (_layoutPresenter.Content is null)
+                RebuildOverview(data);
 
             CenterOnMonitor();
             Activate();
@@ -125,6 +188,12 @@ public sealed class WorkspaceOverviewWindow : Window
         };
     }
 
+    private void RebuildOverview(WorkspaceOverviewData data)
+    {
+        CancelDrag();
+        _layoutPresenter.Content = BuildFlatLayout(data);
+    }
+
     private void CenterOnMonitor()
     {
         UpdateLayout();
@@ -136,9 +205,239 @@ public sealed class WorkspaceOverviewWindow : Window
         Top = monTop + (_availH - ActualHeight) / 2.0;
     }
 
+    private void BeginWindowTilePress(WindowSnapshot win, int sourceWs, Border tile, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _pressedWindow = win;
+        _pressedSourceWs = sourceWs;
+        _pressedTile = tile;
+        _pressPoint = e.GetPosition(_overlayHost);
+        _isDragging = false;
+        _dropTargetWs = null;
+        _overlayHost.CaptureMouse();
+    }
+
+    private void OnOverlayMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_pressedWindow is null)
+            return;
+
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            CancelDrag();
+            return;
+        }
+
+        Point pos = e.GetPosition(_overlayHost);
+
+        if (!_isDragging)
+        {
+            // Pinned windows appear on every workspace, so only non-pinned tiles drag between workspaces
+            if (_pressedWindow.IsPinned || _onMoveWindowToWorkspace is null)
+                return;
+
+            double dx = pos.X - _pressPoint.X;
+            double dy = pos.Y - _pressPoint.Y;
+            if ((dx * dx) + (dy * dy) < DragThresholdPx * DragThresholdPx)
+                return;
+
+            StartDragVisuals(_pressedWindow, pos);
+        }
+
+        UpdateDragGhostPosition(pos);
+        UpdateDropTargetHighlight(pos);
+    }
+
+    private void OnOverlayMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_pressedWindow is null)
+            return;
+
+        e.Handled = true;
+
+        var win = _pressedWindow;
+        int sourceWs = _pressedSourceWs;
+        bool wasDragging = _isDragging;
+        int? destWs = _dropTargetWs;
+
+        ClearDragState();
+
+        if (wasDragging)
+        {
+            if (destWs is int targetWs && targetWs != sourceWs && _onMoveWindowToWorkspace is not null)
+            {
+                var updated = _onMoveWindowToWorkspace(win.Handle, targetWs);
+                if (updated is not null)
+                {
+                    RebuildOverview(updated);
+                    CenterOnMonitor();
+                }
+            }
+            return;
+        }
+
+        // Plain click on a window tile: switch to its workspace and focus that window
+        Close();
+        if (_onSelectWindow is not null)
+            _onSelectWindow(win.Handle, sourceWs);
+        else
+            _onSelectWorkspace(sourceWs);
+    }
+
+    private void StartDragVisuals(WindowSnapshot win, Point pos)
+    {
+        _isDragging = true;
+
+        if (_pressedTile is not null)
+            _pressedTile.Opacity = 0.28;
+
+        var ghostRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        if (win.Icon is not null)
+        {
+            ghostRow.Children.Add(new Image
+            {
+                Source = win.Icon,
+                Width = 16,
+                Height = 16,
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        ghostRow.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(win.Title) ? "Window" : win.Title,
+            Foreground = ThemePalette.Brush(_theme.TextPrimary),
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 150,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        _dragGhost = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(9, 6, 10, 6),
+            Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.WindowBg, 238)),
+            BorderBrush = ThemePalette.Brush(_theme.Accent),
+            BorderThickness = new Thickness(1.5),
+            Opacity = 0.94,
+            IsHitTestVisible = false,
+            Child = ghostRow
+        };
+
+        _dragLayer.Children.Add(_dragGhost);
+        _dragGhost.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        UpdateDragGhostPosition(pos);
+        Cursor = Cursors.Hand;
+    }
+
+    private void UpdateDragGhostPosition(Point pos)
+    {
+        if (_dragGhost is null)
+            return;
+
+        double w = _dragGhost.DesiredSize.Width > 0 ? _dragGhost.DesiredSize.Width : 120;
+        double h = _dragGhost.DesiredSize.Height > 0 ? _dragGhost.DesiredSize.Height : 30;
+        Canvas.SetLeft(_dragGhost, pos.X - (w * 0.5));
+        Canvas.SetTop(_dragGhost, pos.Y - (h * 0.5));
+    }
+
+    private void UpdateDropTargetHighlight(Point hostPos)
+    {
+        int? hoveredWs = null;
+        foreach (var target in _workspaceCards)
+        {
+            try
+            {
+                Point local = _overlayHost.TranslatePoint(hostPos, target.Card);
+                if (local.X >= 0 && local.Y >= 0
+                    && local.X <= target.Card.ActualWidth
+                    && local.Y <= target.Card.ActualHeight)
+                {
+                    hoveredWs = target.Workspace;
+                    break;
+                }
+            }
+            catch { }
+        }
+
+        int? nextDropWs = (hoveredWs is int ws && ws != _pressedSourceWs) ? ws : null;
+        if (nextDropWs == _dropTargetWs)
+            return;
+
+        _dropTargetWs = nextDropWs;
+        ApplyDropHighlights();
+    }
+
+    private void ApplyDropHighlights()
+    {
+        var dropBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, _theme.IsLight ? (byte)42 : (byte)52));
+        var accentBrush = ThemePalette.Brush(_theme.Accent);
+        var mutedBrush = ThemePalette.Brush(_theme.TextMuted);
+
+        foreach (var target in _workspaceCards)
+        {
+            bool isDropTarget = _dropTargetWs == target.Workspace;
+            if (isDropTarget)
+            {
+                target.Card.Background = dropBg;
+                target.Card.BorderBrush = accentBrush;
+                target.Card.BorderThickness = new Thickness(2);
+                target.CountText.Text = "Drop to move";
+                target.CountText.Foreground = accentBrush;
+                target.CountText.FontWeight = FontWeights.SemiBold;
+            }
+            else
+            {
+                target.Card.Background = target.IdleBg;
+                target.Card.BorderBrush = target.IdleBorder;
+                target.Card.BorderThickness = new Thickness(target.IsActive ? 1.5 : 1);
+                target.CountText.Text = target.OriginalCountText;
+                target.CountText.Foreground = mutedBrush;
+                target.CountText.FontWeight = FontWeights.Normal;
+            }
+        }
+    }
+
+    private void CancelDrag()
+    {
+        if (_pressedWindow is null && !_isDragging)
+            return;
+
+        ClearDragState();
+    }
+
+    private void ClearDragState()
+    {
+        if (_overlayHost.IsMouseCaptured)
+            _overlayHost.ReleaseMouseCapture();
+
+        if (_pressedTile is not null)
+            _pressedTile.Opacity = 1.0;
+
+        _dragLayer.Children.Clear();
+        _dragGhost = null;
+        _pressedWindow = null;
+        _pressedTile = null;
+        _isDragging = false;
+        _dropTargetWs = null;
+        Cursor = Cursors.Arrow;
+
+        ApplyDropHighlights();
+    }
+
     private UIElement BuildFlatLayout(WorkspaceOverviewData data)
     {
         _workspaceCount = data.WorkspaceCount;
+        _workspaceCards.Clear();
+
         double monW = Math.Max(1, data.Monitor.Bounds.Width);
         double monH = Math.Max(1, data.Monitor.Bounds.Height);
         bool isPortrait = monH > monW;
@@ -185,6 +484,10 @@ public sealed class WorkspaceOverviewWindow : Window
             ? ThemePalette.WithAlpha(_theme.CanvasBg, _theme.IsLight ? (byte)205 : (byte)170)
             : _theme.CanvasBg);
 
+        var tileNormalBorder = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.TextPrimary, _theme.IsLight ? (byte)32 : (byte)36));
+        var tileHoverBorder = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 210));
+        var tilePinnedBorder = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.PinnedBorder, 190));
+
         var root = new DockPanel();
 
         // Minimal flat header
@@ -209,11 +512,14 @@ public sealed class WorkspaceOverviewWindow : Window
         DockPanel.SetDock(leftTitle, Dock.Left);
         headerBar.Children.Add(leftTitle);
 
+        const string fullHint = "Drag app to move  ·  1–9 switch  ·  Right-click swap  ·  Esc";
+        const string compactHint = "Drag app  ·  1–9 switch  ·  Right-click swap";
+
         if (!isPortrait)
         {
             headerBar.Children.Add(new TextBlock
             {
-                Text = "1–9 switch  ·  Right-click swap  ·  Esc",
+                Text = fullHint,
                 Foreground = ThemePalette.Brush(_theme.TextMuted),
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -228,7 +534,7 @@ public sealed class WorkspaceOverviewWindow : Window
         {
             var hint = new TextBlock
             {
-                Text = "1–9 switch  ·  Right-click swap  ·  Esc",
+                Text = compactHint,
                 Foreground = ThemePalette.Brush(_theme.TextMuted),
                 FontSize = 10.5,
                 Margin = new Thickness(4, -4, 4, 8)
@@ -269,6 +575,7 @@ public sealed class WorkspaceOverviewWindow : Window
 
             foreach (var win in windows)
             {
+                var capturedWin = win;
                 double relX = (win.Bounds.Left - data.Monitor.Bounds.Left) / monW;
                 double relY = (win.Bounds.Top - data.Monitor.Bounds.Top) / monH;
                 double relW = win.Bounds.Width / monW;
@@ -317,7 +624,44 @@ public sealed class WorkspaceOverviewWindow : Window
 
                 tileGrid.Children.Add(contentStack);
 
-                if (win.IsPinned)
+                Border? pinButton = null;
+                if (_onTogglePinWindow is not null && w >= 34 && h >= 26)
+                {
+                    pinButton = new Border
+                    {
+                        Width = 16,
+                        Height = 16,
+                        CornerRadius = new CornerRadius(4),
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, 3, 3, 0),
+                        Cursor = Cursors.Hand,
+                        Background = ThemePalette.Brush(win.IsPinned
+                            ? ThemePalette.WithAlpha(_theme.PinnedBorder, 48)
+                            : ThemePalette.WithAlpha(_theme.WindowBg, 175)),
+                        Visibility = win.IsPinned ? Visibility.Visible : Visibility.Hidden,
+                        ToolTip = win.IsPinned ? "Unpin window" : "Pin window across all workspaces",
+                        Child = VectorIcons.Create(
+                            VectorIcons.Pin,
+                            ThemePalette.Brush(win.IsPinned ? _theme.PinnedBorder : _theme.TextSecondary),
+                            size: 9,
+                            strokeThickness: 1.6)
+                    };
+
+                    pinButton.MouseLeftButtonDown += (_, e) => e.Handled = true;
+                    pinButton.MouseLeftButtonUp += (_, e) =>
+                    {
+                        e.Handled = true;
+                        var updated = _onTogglePinWindow(capturedWin.Handle);
+                        if (updated is not null)
+                        {
+                            RebuildOverview(updated);
+                            CenterOnMonitor();
+                        }
+                    };
+                    tileGrid.Children.Add(pinButton);
+                }
+                else if (win.IsPinned)
                 {
                     tileGrid.Children.Add(new Border
                     {
@@ -331,19 +675,38 @@ public sealed class WorkspaceOverviewWindow : Window
                     });
                 }
 
+                var idleTileBorder = win.IsPinned ? tilePinnedBorder : tileNormalBorder;
                 var winBox = new Border
                 {
                     Width = w,
                     Height = h,
                     CornerRadius = new CornerRadius(4),
+                    Cursor = Cursors.Hand,
                     Background = ThemePalette.Brush(win.IsPinned ? _theme.PinnedBg : _theme.WindowBoxBg),
-                    BorderBrush = ThemePalette.Brush(win.IsPinned
-                        ? ThemePalette.WithAlpha(_theme.PinnedBorder, 190)
-                        : ThemePalette.WithAlpha(_theme.TextPrimary, _theme.IsLight ? (byte)32 : (byte)36)),
+                    BorderBrush = idleTileBorder,
                     BorderThickness = new Thickness(1),
-                    ToolTip = win.IsPinned ? $"{win.Title} (Pinned)" : win.Title,
+                    ToolTip = win.IsPinned
+                        ? $"{win.Title} (Pinned — click pin icon to unpin)"
+                        : $"{win.Title} (Click to focus · Drag to move)",
                     Child = tileGrid
                 };
+
+                var localPinBtn = pinButton;
+                winBox.MouseEnter += (_, _) =>
+                {
+                    if (_isDragging) return;
+                    if (!capturedWin.IsPinned)
+                        winBox.BorderBrush = tileHoverBorder;
+                    if (localPinBtn is not null)
+                        localPinBtn.Visibility = Visibility.Visible;
+                };
+                winBox.MouseLeave += (_, _) =>
+                {
+                    winBox.BorderBrush = idleTileBorder;
+                    if (localPinBtn is not null && !capturedWin.IsPinned)
+                        localPinBtn.Visibility = Visibility.Hidden;
+                };
+                winBox.MouseLeftButtonDown += (_, e) => BeginWindowTilePress(capturedWin, wsIndex, winBox, e);
 
                 Canvas.SetLeft(winBox, x);
                 Canvas.SetTop(winBox, y);
@@ -390,14 +753,16 @@ public sealed class WorkspaceOverviewWindow : Window
             DockPanel.SetDock(leftLabel, Dock.Left);
             footer.Children.Add(leftLabel);
 
-            footer.Children.Add(new TextBlock
+            string countLabelText = windows.Count == 0 ? "—" : $"{windows.Count} {(windows.Count == 1 ? "app" : "apps")}";
+            var countText = new TextBlock
             {
-                Text = windows.Count == 0 ? "—" : $"{windows.Count} {(windows.Count == 1 ? "app" : "apps")}",
+                Text = countLabelText,
                 Foreground = ThemePalette.Brush(_theme.TextMuted),
                 FontSize = 10.5,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            footer.Children.Add(countText);
 
             var cardBody = new StackPanel { Orientation = Orientation.Vertical };
             cardBody.Children.Add(new Border
@@ -410,21 +775,25 @@ public sealed class WorkspaceOverviewWindow : Window
             });
             cardBody.Children.Add(footer);
 
-            var idleBorder = isActive ? ThemePalette.Brush(_theme.Accent) : hairlineBrush;
+            var idleCardBg = isActive ? cardActiveBg : cardIdleBg;
+            var idleCardBorder = isActive ? ThemePalette.Brush(_theme.Accent) : hairlineBrush;
             var card = new Border
             {
                 Margin = new Thickness(5),
                 Padding = new Thickness(8),
                 CornerRadius = new CornerRadius(8),
                 Cursor = Cursors.Hand,
-                Background = isActive ? cardActiveBg : cardIdleBg,
-                BorderBrush = idleBorder,
+                Background = idleCardBg,
+                BorderBrush = idleCardBorder,
                 BorderThickness = new Thickness(isActive ? 1.5 : 1),
                 Child = cardBody
             };
 
+            _workspaceCards.Add(new WorkspaceCardTarget(wsIndex, card, isActive, idleCardBg, idleCardBorder, countText, countLabelText));
+
             card.MouseEnter += (_, _) =>
             {
+                if (_isDragging) return;
                 if (!isActive)
                 {
                     card.BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 180));
@@ -433,6 +802,7 @@ public sealed class WorkspaceOverviewWindow : Window
             };
             card.MouseLeave += (_, _) =>
             {
+                if (_isDragging) return;
                 if (!isActive)
                 {
                     card.BorderBrush = hairlineBrush;
@@ -441,19 +811,28 @@ public sealed class WorkspaceOverviewWindow : Window
             };
             card.MouseLeftButtonUp += (_, _) =>
             {
+                if (_isDragging || _pressedWindow is not null)
+                    return;
+
                 Close();
                 _onSelectWorkspace(wsIndex);
             };
             card.MouseRightButtonUp += (_, e) =>
             {
                 e.Handled = true;
+                if (_isDragging)
+                {
+                    CancelDrag();
+                    return;
+                }
+
                 if (isActive || _onSwapWithActive is null)
                     return;
 
                 var updated = _onSwapWithActive(wsIndex);
                 if (updated is not null)
                 {
-                    _rootFrame.Child = BuildFlatLayout(updated);
+                    RebuildOverview(updated);
                     CenterOnMonitor();
                 }
             };
