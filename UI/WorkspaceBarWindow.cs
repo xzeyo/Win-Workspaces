@@ -37,6 +37,8 @@ public sealed class WorkspaceBarWindow : Window
     private bool _showHoverPreview;
     private bool _isRevealed;
     private ThemePalette _theme;
+    private WindowBackdrop _backdrop;
+    private int _windowOpacity;
 
     public WorkspaceBarWindow(
         MonitorState monitor,
@@ -46,6 +48,8 @@ public sealed class WorkspaceBarWindow : Window
         bool autoHide,
         bool showHoverPreview,
         ThemePalette theme,
+        WindowBackdrop backdrop,
+        int windowOpacity,
         Action<IntPtr, int> onSelectWorkspace,
         Action<IntPtr> onOpenOverview,
         Action onOpenSettings,
@@ -58,6 +62,8 @@ public sealed class WorkspaceBarWindow : Window
         _autoHide = autoHide;
         _showHoverPreview = showHoverPreview;
         _theme = theme;
+        _backdrop = backdrop;
+        _windowOpacity = windowOpacity;
         _onSelectWorkspace = onSelectWorkspace;
         _onOpenOverview = onOpenOverview;
         _onOpenSettings = onOpenSettings;
@@ -151,6 +157,8 @@ public sealed class WorkspaceBarWindow : Window
         _autoHide = autoHide;
         _showHoverPreview = showHoverPreview;
         _theme = theme;
+        _backdrop = backdrop;
+        _windowOpacity = windowOpacity;
 
         if (!_showHoverPreview)
             HideHoverPreviewImmediately();
@@ -245,7 +253,7 @@ public sealed class WorkspaceBarWindow : Window
                 : _outerBorder.PointToScreen(new Point(0, 0));
 
             _hoverPreview ??= new WorkspaceHoverPreviewWindow();
-            _hoverPreview.ShowPreview(data, _theme, pillCenterPx, barEdgePx.Y, _position);
+            _hoverPreview.ShowPreview(data, _theme, _backdrop, _windowOpacity, pillCenterPx, barEdgePx.Y, _position);
         }
         catch
         {

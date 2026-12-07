@@ -3,27 +3,26 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
 
 /// <summary>
-/// Floating single-workspace mini-layout preview anchored right beneath (or above)
-/// the hovered workspace pill on the persistent bar.
+/// Flat modern single-workspace preview popup anchored directly beneath (or above)
+/// the hovered pill on the persistent bar, backed by real DWM Acrylic blur.
 /// </summary>
 public sealed class WorkspaceHoverPreviewWindow : Window
 {
-    private readonly Border _outerBorder;
+    private readonly Border _rootFrame;
     private readonly TranslateTransform _slideTransform;
     private readonly StackPanel _contentStack;
     private IntPtr _hwnd;
+    private bool _backdropActive;
 
     public WorkspaceHoverPreviewWindow()
     {
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        AllowsTransparency = false;
         Topmost = true;
         ShowInTaskbar = false;
         ShowActivated = false;
@@ -31,94 +30,86 @@ public sealed class WorkspaceHoverPreviewWindow : Window
         MinWidth = 0;
         MinHeight = 0;
         SizeToContent = SizeToContent.WidthAndHeight;
+        WindowStartupLocation = WindowStartupLocation.Manual;
         FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
 
         _contentStack = new StackPanel { Orientation = Orientation.Vertical };
         _slideTransform = new TranslateTransform(0, 0);
 
-        _outerBorder = new Border
+        _rootFrame = new Border
         {
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
-            Padding = new Thickness(10),
-            Margin = new Thickness(12),
+            Padding = new Thickness(10, 9, 10, 10),
+            Background = Brushes.Transparent,
             RenderTransform = _slideTransform,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 22,
-                ShadowDepth = 6,
-                Opacity = 0.5,
-                Color = Colors.Black
-            },
             Child = _contentStack
         };
 
-        Content = _outerBorder;
+        Content = _rootFrame;
         SourceInitialized += (_, _) => MakeClickThrough();
     }
 
     public void ShowPreview(
         SingleWorkspacePreviewData data,
         ThemePalette theme,
+        WindowBackdrop backdrop,
+        int windowOpacity,
         Point anchorCenterScreenPx,
         double pillEdgeScreenY,
         BarPosition barPosition)
     {
-        bool wasVisible = IsVisible && Opacity > 0.1;
-        BeginAnimation(OpacityProperty, null);
+        bool wasVisible = IsVisible;
+        _rootFrame.BeginAnimation(OpacityProperty, null);
         _slideTransform.BeginAnimation(TranslateTransform.YProperty, null);
 
-        BuildPreviewContent(data, theme);
+        if (_hwnd != IntPtr.Zero)
+            _backdropActive = WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, windowOpacity, isAlwaysInactive: true);
+
+        BuildFlatPreviewContent(data, theme);
 
         SizeToContent = SizeToContent.Manual;
         SizeToContent = SizeToContent.WidthAndHeight;
 
         if (!IsVisible)
             Show();
-        UpdateLayout();
 
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        if (_hwnd != IntPtr.Zero)
+            _backdropActive = WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, windowOpacity, isAlwaysInactive: true);
+
+        UpdateLayout();
         PositionNearPill(data.Monitor, anchorCenterScreenPx, pillEdgeScreenY, barPosition);
 
         if (!wasVisible)
         {
-            double startY = barPosition == BarPosition.Top ? -6 : 6;
+            double startY = barPosition == BarPosition.Top ? -4 : 4;
             _slideTransform.Y = startY;
-            var dur = TimeSpan.FromMilliseconds(120);
+            var dur = TimeSpan.FromMilliseconds(110);
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease });
+            _rootFrame.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease });
             _slideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startY, 0, dur) { EasingFunction = ease });
         }
         else
         {
-            Opacity = 1.0;
+            _rootFrame.Opacity = 1.0;
             _slideTransform.Y = 0;
         }
     }
 
     public void HideAnimated(BarPosition barPosition)
     {
-        if (!IsVisible)
-            return;
-
-        double endY = barPosition == BarPosition.Top ? -5 : 5;
-        var dur = TimeSpan.FromMilliseconds(100);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var fade = new DoubleAnimation(Opacity, 0.0, dur) { EasingFunction = ease };
-        fade.Completed += (_, _) =>
-        {
-            if (Opacity <= 0.05)
-                Hide();
-        };
-        BeginAnimation(OpacityProperty, fade);
-        _slideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(_slideTransform.Y, endY, dur) { EasingFunction = ease });
+        if (IsVisible)
+            Hide();
     }
 
-    private void BuildPreviewContent(SingleWorkspacePreviewData data, ThemePalette theme)
+    private void BuildFlatPreviewContent(SingleWorkspacePreviewData data, ThemePalette theme)
     {
-        _outerBorder.Background = Surfaces.PanelBrush(theme);
-        _outerBorder.BorderBrush = data.IsActive
-            ? ThemePalette.Brush(theme.Accent)
-            : Surfaces.EdgeBrush(theme);
+        var hairlineBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.TextPrimary, theme.IsLight ? (byte)24 : (byte)22));
+        _rootFrame.BorderBrush = data.IsActive
+            ? ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, 185))
+            : hairlineBrush;
 
         _contentStack.Children.Clear();
 
@@ -127,57 +118,56 @@ public sealed class WorkspaceHoverPreviewWindow : Window
         bool isPortrait = monH > monW;
 
         double aspect = monW / monH;
-        double previewW = isPortrait ? 142 : 226;
+        double previewW = isPortrait ? 146 : 228;
         double previewH = Math.Clamp(previewW / aspect, 108, 224);
         if (isPortrait)
-            previewW = Math.Clamp(previewH * aspect, 118, 165);
+            previewW = Math.Clamp(previewH * aspect, 126, 168);
 
-        // Header row: Workspace N + status/app count pill
+        // Minimal flat header
         var header = new DockPanel { Margin = new Thickness(1, 0, 1, 7) };
-        var title = new TextBlock
+        var leftTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (data.IsActive)
+        {
+            leftTitle.Children.Add(new Border
+            {
+                Width = 6,
+                Height = 6,
+                CornerRadius = new CornerRadius(3),
+                Background = ThemePalette.Brush(theme.Accent),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+        }
+        leftTitle.Children.Add(new TextBlock
         {
             Text = $"Workspace {data.Workspace}",
             Foreground = ThemePalette.Brush(data.IsActive ? theme.Accent : theme.TextPrimary),
             FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
-        };
-        DockPanel.SetDock(title, Dock.Left);
-        header.Children.Add(title);
+        });
+        DockPanel.SetDock(leftTitle, Dock.Left);
+        header.Children.Add(leftTitle);
 
-        var badge = new Border
+        header.Children.Add(new TextBlock
         {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(6, 1.5, 6, 1.5),
+            Text = data.Windows.Count == 0 ? "Empty" : $"{data.Windows.Count} {(data.Windows.Count == 1 ? "app" : "apps")}",
+            Foreground = ThemePalette.Brush(theme.TextMuted),
+            FontSize = 10,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Background = ThemePalette.Brush(data.IsActive
-                ? ThemePalette.WithAlpha(theme.Accent, 42)
-                : theme.PillInactive),
-            Child = new TextBlock
-            {
-                Text = data.IsActive
-                    ? $"ACTIVE · {data.Windows.Count}"
-                    : $"{data.Windows.Count} {(data.Windows.Count == 1 ? "app" : "apps")}",
-                Foreground = ThemePalette.Brush(data.IsActive ? theme.Accent : theme.TextSecondary),
-                FontSize = 9.5,
-                FontWeight = FontWeights.SemiBold
-            }
-        };
-        header.Children.Add(badge);
+            VerticalAlignment = VerticalAlignment.Center
+        });
         _contentStack.Children.Add(header);
 
-        var canvasGradient = new LinearGradientBrush(
-            theme.CanvasBg,
-            ThemePalette.Blend(theme.CanvasBg, theme.Accent, 0.08),
-            new Point(0, 0),
-            new Point(1, 1));
-        canvasGradient.Freeze();
+        var canvasBg = ThemePalette.Brush(_backdropActive
+            ? ThemePalette.WithAlpha(theme.CanvasBg, theme.IsLight ? (byte)200 : (byte)165)
+            : theme.CanvasBg);
 
         var canvas = new Canvas
         {
             Width = previewW,
             Height = previewH,
-            Background = canvasGradient,
+            Background = canvasBg,
             ClipToBounds = true
         };
 
@@ -193,20 +183,8 @@ public sealed class WorkspaceHoverPreviewWindow : Window
             double w = Math.Clamp(relW * previewW, 20, Math.Max(20, previewW - x - 3));
             double h = Math.Clamp(relH * previewH, 18, Math.Max(18, previewH - y - 3));
 
-            var winInner = new DockPanel();
-            if (h >= 26)
-            {
-                var topStrip = new Border
-                {
-                    Height = 3.5,
-                    CornerRadius = new CornerRadius(3, 3, 0, 0),
-                    Background = ThemePalette.Brush(ThemePalette.WithAlpha(win.IsPinned ? theme.PinnedBorder : theme.Accent, 95))
-                };
-                DockPanel.SetDock(topStrip, Dock.Top);
-                winInner.Children.Add(topStrip);
-            }
-
-            var winContent = new StackPanel
+            var tileGrid = new Grid();
+            var contentStack = new StackPanel
             {
                 Orientation = Orientation.Vertical,
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -215,8 +193,8 @@ public sealed class WorkspaceHoverPreviewWindow : Window
 
             if (win.Icon is not null)
             {
-                double iconSize = Math.Min(20, Math.Max(12, Math.Min(w, h) * 0.42));
-                winContent.Children.Add(new Image
+                double iconSize = Math.Min(18, Math.Max(12, Math.Min(w, h) * 0.42));
+                contentStack.Children.Add(new Image
                 {
                     Source = win.Icon,
                     Width = iconSize,
@@ -225,14 +203,13 @@ public sealed class WorkspaceHoverPreviewWindow : Window
                 });
             }
 
-            if (h >= 34 && w >= 42 && !string.IsNullOrWhiteSpace(win.Title))
+            if (h >= 32 && w >= 42 && !string.IsNullOrWhiteSpace(win.Title))
             {
-                winContent.Children.Add(new TextBlock
+                contentStack.Children.Add(new TextBlock
                 {
-                    Text = win.IsPinned ? $"PIN · {win.Title}" : win.Title,
+                    Text = win.Title,
                     Foreground = ThemePalette.Brush(win.IsPinned ? theme.PinnedText : theme.TextPrimary),
                     FontSize = 8.5,
-                    FontWeight = FontWeights.Medium,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = Math.Max(16, w - 8),
                     Margin = new Thickness(0, 2, 0, 0),
@@ -240,17 +217,33 @@ public sealed class WorkspaceHoverPreviewWindow : Window
                 });
             }
 
-            winInner.Children.Add(winContent);
+            tileGrid.Children.Add(contentStack);
+
+            if (win.IsPinned)
+            {
+                tileGrid.Children.Add(new Border
+                {
+                    Width = 5,
+                    Height = 5,
+                    CornerRadius = new CornerRadius(2.5),
+                    Background = ThemePalette.Brush(theme.PinnedBorder),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 3, 3, 0)
+                });
+            }
 
             var winBox = new Border
             {
                 Width = w,
                 Height = h,
-                CornerRadius = new CornerRadius(5),
+                CornerRadius = new CornerRadius(4),
                 Background = ThemePalette.Brush(win.IsPinned ? theme.PinnedBg : theme.WindowBoxBg),
-                BorderBrush = ThemePalette.Brush(win.IsPinned ? theme.PinnedBorder : theme.WindowBoxBorder),
+                BorderBrush = ThemePalette.Brush(win.IsPinned
+                    ? ThemePalette.WithAlpha(theme.PinnedBorder, 190)
+                    : ThemePalette.WithAlpha(theme.TextPrimary, theme.IsLight ? (byte)32 : (byte)36)),
                 BorderThickness = new Thickness(1),
-                Child = winInner
+                Child = tileGrid
             };
 
             Canvas.SetLeft(winBox, x);
@@ -264,18 +257,17 @@ public sealed class WorkspaceHoverPreviewWindow : Window
             {
                 Text = "Empty",
                 Foreground = ThemePalette.Brush(theme.TextMuted),
-                FontSize = 11,
-                FontWeight = FontWeights.Medium
+                FontSize = 10.5
             };
-            Canvas.SetLeft(emptyLabel, Math.Max(4, (previewW - 36) / 2));
-            Canvas.SetTop(emptyLabel, Math.Max(4, (previewH - 16) / 2));
+            Canvas.SetLeft(emptyLabel, Math.Max(4, (previewW - 32) / 2));
+            Canvas.SetTop(emptyLabel, Math.Max(4, (previewH - 14) / 2));
             canvas.Children.Add(emptyLabel);
         }
 
         _contentStack.Children.Add(new Border
         {
-            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
-            BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, 80)),
+            CornerRadius = new CornerRadius(6),
+            BorderBrush = hairlineBrush,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
             Child = canvas
@@ -292,19 +284,17 @@ public sealed class WorkspaceHoverPreviewWindow : Window
         if (_hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(_hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
         {
             int marginPx = (int)Math.Round(6 * scale);
-            // Compensate for the 12 DIP DropShadow outer margin around _outerBorder so the visible card hugs cleanly
-            int shadowPadPx = (int)Math.Round(12 * scale);
             int gapPx = (int)Math.Round(8 * scale);
 
             int targetX = (int)Math.Round(anchorCenterScreenPx.X - (rect.Width / 2.0));
-            int minX = monitor.WorkArea.Left - shadowPadPx + marginPx;
-            int maxX = monitor.WorkArea.Right - rect.Width + shadowPadPx - marginPx;
+            int minX = monitor.WorkArea.Left + marginPx;
+            int maxX = monitor.WorkArea.Right - rect.Width - marginPx;
             if (maxX >= minX)
                 targetX = Math.Clamp(targetX, minX, maxX);
 
             int targetY = barPosition == BarPosition.Top
-                ? (int)Math.Round(pillEdgeScreenY + gapPx - shadowPadPx)
-                : (int)Math.Round(pillEdgeScreenY - gapPx - rect.Height + shadowPadPx);
+                ? (int)Math.Round(pillEdgeScreenY + gapPx)
+                : (int)Math.Round(pillEdgeScreenY - gapPx - rect.Height);
 
             NativeMethods.SetWindowPos(
                 _hwnd,
@@ -322,8 +312,8 @@ public sealed class WorkspaceHoverPreviewWindow : Window
             double monRight = monitor.WorkArea.Right / scale;
             Left = Math.Clamp(x, monLeft + 4, Math.Max(monLeft + 4, monRight - ActualWidth - 4));
             Top = barPosition == BarPosition.Top
-                ? (pillEdgeScreenY / scale) + 4
-                : (pillEdgeScreenY / scale) - ActualHeight - 4;
+                ? (pillEdgeScreenY / scale) + 6
+                : (pillEdgeScreenY / scale) - ActualHeight - 6;
         }
     }
 

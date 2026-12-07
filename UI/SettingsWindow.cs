@@ -212,10 +212,9 @@ public sealed class SettingsWindow : Window
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
             CaptionHeight = 40,
-            // CornerRadius left at 0: DWM rounds corners on Win11 — chrome rounding double-rounds and frays
             GlassFrameThickness = new Thickness(-1),
             ResizeBorderThickness = new Thickness(6),
-            UseAeroCaptionButtons = true // DWM paints its own glyphs over the glass frame — use them, don't duplicate
+            UseAeroCaptionButtons = false
         });
 
         TrySetWindowIcon();
@@ -322,7 +321,7 @@ public sealed class SettingsWindow : Window
         _windowOpacity = cfg.WindowOpacity;
         _windowOpacitySlider = new Slider
         {
-            Minimum = 40,
+            Minimum = 0,
             Maximum = 100,
             Value = cfg.WindowOpacity,
             TickFrequency = 5,
@@ -458,6 +457,8 @@ public sealed class SettingsWindow : Window
 
         SourceInitialized += (_, _) =>
         {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            WindowBackdropHelper.RemoveNativeCaptionButtons(hwnd);
             ApplyWindowBackdrop();
             ApplyThemeInPlace();
         };
@@ -474,105 +475,15 @@ public sealed class SettingsWindow : Window
 
     private void ApplyWindowBackdrop()
     {
-        _backdropActive = false;
-        try
-        {
-            var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero) return;
-
-            var pal = ThemeManager.GetPalette(_selectedTheme);
-            int dark = pal.IsLight ? 0 : 1;
-            NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
-
-            int corner = NativeMethods.DWMWCP_ROUND;
-            NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-
-            // Fully custom chrome, always: the glass frame is 0, so DWM never paints
-            // caption glyphs and our own bright buttons are the only chrome.
-            var chrome = WindowChrome.GetWindowChrome(this);
-            if (chrome is not null)
-                chrome.GlassFrameThickness = new Thickness(0);
-
-            // Translucency engine = accent policy (works on every Win10/11 build):
-            //   Acrylic  -> acrylic blur (blur + noise)
-            //   Mica     -> plain blur-behind (subtler, mica-like)
-            //   Mica Alt -> acrylic with a stronger tint
-            //   Solid    -> no blur, opaque fill
-            byte tint = (byte)Math.Clamp((int)Math.Round(_windowOpacity * 2.55), 0, 255);
-            switch (_selectedBackdrop)
-            {
-                case WindowBackdrop.Acrylic:
-                    ApplyAccentBlur(hwnd, pal, NativeMethods.ACCENT_ENABLE_ACRYLICBLURBEHIND, tint);
-                    _backdropActive = true;
-                    break;
-                case WindowBackdrop.Mica:
-                    ApplyAccentBlur(hwnd, pal, NativeMethods.ACCENT_ENABLE_BLURBEHIND, tint);
-                    _backdropActive = true;
-                    break;
-                case WindowBackdrop.MicaAlt:
-                    ApplyAccentBlur(hwnd, pal, NativeMethods.ACCENT_ENABLE_ACRYLICBLURBEHIND, (byte)Math.Min(255, tint + 24));
-                    _backdropActive = true;
-                    break;
-                default:
-                    DisableAccent(hwnd);
-                    break;
-            }
-
-            if (_backdropActive && HwndSource.FromHwnd(hwnd)?.CompositionTarget is { } target)
-                target.BackgroundColor = Colors.Transparent;
-
-            if (_captionPanel is not null)
-                _captionPanel.Visibility = Visibility.Visible;
-        }
-        catch
-        {
-            _backdropActive = false;
-            if (_captionPanel is not null)
-                _captionPanel.Visibility = Visibility.Visible;
-        }
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var pal = ThemeManager.GetPalette(_selectedTheme);
+        _backdropActive = WindowBackdropHelper.Apply(hwnd, this, pal, _selectedBackdrop, _windowOpacity);
+        if (_captionPanel is not null)
+            _captionPanel.Visibility = Visibility.Visible;
     }
 
     private void ToggleMaximize() =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-
-    private static uint AbgrColor(Color c) =>
-        ((uint)c.A << 24) | ((uint)c.B << 16) | ((uint)c.G << 8) | c.R;
-
-    private void ApplyAccentBlur(IntPtr hwnd, ThemePalette pal, int accentState, byte tintAlpha)
-    {
-        var policy = new NativeMethods.AccentPolicy
-        {
-            AccentState = accentState,
-            AccentFlags = 2,
-            GradientColor = AbgrColor(ThemePalette.WithAlpha(pal.WindowBg, tintAlpha))
-        };
-        SetAccentPolicy(hwnd, policy);
-    }
-
-    private static void DisableAccent(IntPtr hwnd)
-    {
-        SetAccentPolicy(hwnd, new NativeMethods.AccentPolicy { AccentState = NativeMethods.ACCENT_DISABLED, AccentFlags = 2 });
-    }
-
-    private static void SetAccentPolicy(IntPtr hwnd, NativeMethods.AccentPolicy policy)
-    {
-        var ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.AccentPolicy>());
-        try
-        {
-            System.Runtime.InteropServices.Marshal.StructureToPtr(policy, ptr, false);
-            var data = new NativeMethods.WindowCompositionAttributeData
-            {
-                Attribute = NativeMethods.WCA_ACCENT_POLICY,
-                Data = ptr,
-                SizeOfData = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.AccentPolicy>()
-            };
-            NativeMethods.SetWindowCompositionAttribute(hwnd, ref data);
-        }
-        finally
-        {
-            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
-        }
-    }
 
     private UIElement BuildShell()
     {
@@ -674,7 +585,7 @@ public sealed class SettingsWindow : Window
         var sidebarDock = new DockPanel();
         var versionTag = new TextBlock
         {
-            Text = "Workspaces v1.3",
+            Text = "Workspaces v1.4",
             FontSize = 11,
             Margin = new Thickness(12, 8, 8, 2),
             HorizontalAlignment = HorizontalAlignment.Left
@@ -840,10 +751,15 @@ public sealed class SettingsWindow : Window
         var windowOpacityRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         windowOpacityRow.Children.Add(_windowOpacitySlider);
         windowOpacityRow.Children.Add(_windowOpacityBadge);
+        var windowTintStack = new StackPanel { Orientation = Orientation.Vertical };
+        windowTintStack.Children.Add(windowOpacityRow);
+        windowTintStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Clear", 0), ("Frosted", 35), ("Balanced", 60), ("Dense", 85) },
+            v => _windowOpacitySlider.Value = v));
         appearance.Children.Add(CreateSettingCard(
-            "Window Opacity",
-            "How translucent the settings window itself is over the backdrop blur — Solid backdrop always stays opaque.",
-            windowOpacityRow));
+            "Backdrop Tint Strength",
+            "Controls how much theme color tints the frosted blur across Settings, Overview, and Hover Previews (0% = pure blur).",
+            windowTintStack));
 
         var swatchGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 8, 0, 2) }; // 16 themes = clean 4×4
         foreach (var themeEnum in Enum.GetValues<AppTheme>())
@@ -1835,15 +1751,9 @@ public sealed class SettingsWindow : Window
         var ctrlBorder = ThemePalette.Brush(_theme.ControlBorder);
         var secBtnBg = ThemePalette.Brush(_theme.SecondaryButtonBg);
 
-        // One uniform surface under everything. Per-region alpha patches (different
-        // title bar / sidebar / footer tints) composite as tonal band artifacts over
-        // the backdrop — Win11 settings uses a single seamless plane instead.
-        byte windowFill = _selectedBackdrop == WindowBackdrop.Solid
-            ? (byte)255
-            : (byte)Math.Clamp((int)Math.Round(_windowOpacity * 2.55), 0, 255);
-        Background = _backdropActive
-            ? ThemePalette.Brush(ThemePalette.WithAlpha(_theme.WindowBg, windowFill))
-            : ThemePalette.Brush(_theme.WindowBg);
+        // Single-pass background is managed by WindowBackdropHelper.Apply (no double-tinting).
+        if (!_backdropActive)
+            Background = ThemePalette.Brush(_theme.WindowBg);
         _titleBar.Background = Brushes.Transparent;
         _sidebarBorder.Background = Brushes.Transparent;
         _footerBar.Background = Brushes.Transparent;
@@ -1860,7 +1770,7 @@ public sealed class SettingsWindow : Window
         foreach (var icon in _captionIcons)
             icon.Stroke = secondaryBrush;
 
-        var cardFill = ThemePalette.Brush(_backdropActive ? ThemePalette.WithAlpha(_theme.CardBg, 178) : _theme.CardBg);
+        var cardFill = ThemePalette.Brush(_backdropActive ? ThemePalette.WithAlpha(_theme.CardBg, _theme.IsLight ? (byte)175 : (byte)118) : _theme.CardBg);
         var cardEdge = Surfaces.EdgeBrush(_theme, strong: false);
         foreach (var card in _settingCards)
         {

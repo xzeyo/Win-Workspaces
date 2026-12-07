@@ -139,7 +139,7 @@ public partial class App : System.Windows.Application
             int activeWs = _engine.GetActiveWorkspace(handle);
             if (_barsByMonitor.TryGetValue(handle, out var bar))
             {
-                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme);
+                bar.UpdateState(mon, activeWs, _config.Current.WorkspaceCount, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme, _config.Current.Backdrop, _config.Current.WindowOpacity);
             }
             else
             {
@@ -151,6 +151,8 @@ public partial class App : System.Windows.Application
                     _config.Current.AutoHidePersistentBar,
                     _config.Current.ShowBarHoverPreview,
                     theme,
+                    _config.Current.Backdrop,
+                    _config.Current.WindowOpacity,
                     (monHandle, ws) => _engine.SwitchWorkspaceOnMonitor(monHandle, ws),
                     monHandle => ToggleOverviewForMonitor(monHandle),
                     OpenSettings,
@@ -199,7 +201,7 @@ public partial class App : System.Windows.Application
             }
 
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
-                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme);
+                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme, _config.Current.Backdrop, _config.Current.WindowOpacity);
 
             // Debounce session persistence so window enumeration & disk I/O never stutter animations
             if (_config.Current.SaveAndRestoreSession)
@@ -344,6 +346,8 @@ public partial class App : System.Windows.Application
             _overviewWindow = new WorkspaceOverviewWindow(
                 data,
                 CurrentTheme,
+                _config.Current.Backdrop,
+                _config.Current.WindowOpacity,
                 ws => _engine.SwitchWorkspaceOnMonitor(monitorHandle, ws),
                 targetWs =>
                 {
@@ -425,7 +429,7 @@ public partial class App : System.Windows.Application
 
         _trayMenu.HandleCreated += (_, _) => ModernTrayMenuRenderer.ApplyRoundedCorners(_trayMenu.Handle);
 
-        var headerItem = new Forms.ToolStripMenuItem("Workspaces v1.3")
+        var headerItem = new Forms.ToolStripMenuItem("Workspaces v1.4")
         {
             Enabled = false,
             Font = new Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold)
