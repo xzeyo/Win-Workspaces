@@ -1,9 +1,18 @@
-name: Build Workspaces
+name: Build & Release Workspaces
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (e.g. 1.3.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -17,7 +26,31 @@ jobs:
         with:
           dotnet-version: '9.0.x'
 
-      - name: Publish Self-Contained EXE
+      - name: Resolve Version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($raw)) {
+            if ("${{ github.ref }}" -like "refs/tags/v*") {
+              $raw = "${{ github.ref_name }}".TrimStart('v', 'V')
+            } else {
+              [xml]$proj = Get-Content Workspaces.csproj
+              $raw = $proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "1.3.0" }
+          $numeric = ($raw -split '-')[0]
+          $parts = $numeric.Split('.')
+          while ($parts.Count -lt 3) { $parts += '0' }
+          $numeric3 = "$($parts[0]).$($parts[1]).$($parts[2])"
+          $isPre = $raw.Contains('-')
+          echo "version=$raw" >> $env:GITHUB_OUTPUT
+          echo "numeric=$numeric3" >> $env:GITHUB_OUTPUT
+          echo "prerelease=$isPre" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved version: $raw (numeric: $numeric3, prerelease: $isPre)"
+
+      - name: Publish Portable Self-Contained EXE
         run: >
           dotnet publish Workspaces.csproj
           -c Release
@@ -26,10 +59,64 @@ jobs:
           -p:PublishSingleFile=true
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:EnableCompressionInSingleFile=true
+          -p:Version=${{ steps.ver.outputs.version }}
+          -p:AssemblyVersion=${{ steps.ver.outputs.numeric }}.0
+          -p:FileVersion=${{ steps.ver.outputs.numeric }}.0
           -o publish
 
-      - name: Upload Artifact
+      - name: Prepare Portable Deliverable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "publish\Workspaces.exe" "dist\Workspaces-Portable-win-x64.exe" -Force
+
+      - name: Build Windows Setup Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/Odist" "Installer\Workspaces.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA256 Checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem dist\*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          Set-Content -Path "dist\SHA256SUMS.txt" -Value $lines -Encoding ascii
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Upload Portable Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Workspaces-win-x64
-          path: publish/Workspaces.exe
+          name: Workspaces-Portable-win-x64
+          path: dist/Workspaces-Portable-win-x64.exe
+
+      - name: Upload Setup Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Workspaces-Setup-win-x64
+          path: dist/Workspaces-Setup-win-x64.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ steps.ver.outputs.prerelease == 'True' }}
+          files: |
+            dist/Workspaces-Portable-win-x64.exe
+            dist/Workspaces-Setup-win-x64.exe
+            dist/SHA256SUMS.txt

@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -10,6 +11,7 @@ namespace Workspaces;
 
 public partial class App : System.Windows.Application
 {
+    private Mutex? _instanceMutex;
     private ConfigManager _config = null!;
     private SessionManager _session = null!;
     private MonitorManager _monitors = null!;
@@ -18,6 +20,8 @@ public partial class App : System.Windows.Application
     private HotkeyManager _hotkeys = null!;
     private Forms.NotifyIcon _trayIcon = null!;
     private Forms.ContextMenuStrip _trayMenu = null!;
+    private Forms.ToolStripMenuItem? _updateMenuItem;
+    private UpdateInfo? _availableUpdate;
     private Icon? _customTrayIcon;
 
     private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
@@ -33,6 +37,15 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        _instanceMutex = new Mutex(initiallyOwned: true, "Workspaces_SingleInstance_Mutex", out bool createdNew);
+        if (!createdNew)
+        {
+            _instanceMutex.Dispose();
+            _instanceMutex = null;
+            Shutdown();
+            return;
+        }
 
         _config = new ConfigManager();
         _sessionSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
@@ -74,6 +87,59 @@ public partial class App : System.Windows.Application
         }
 
         SetupTrayIcon();
+
+        if (_config.Current.Updates.CheckOnStartup)
+            _ = CheckForUpdatesOnStartupAsync();
+    }
+
+    private async Task CheckForUpdatesOnStartupAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            var cfg = _config.Current.Updates;
+            var result = await UpdateManager.CheckForUpdatesAsync(cfg.Repository, cfg.IncludePrereleases);
+            if (!result.Success || result.Info is null || !result.Info.IsUpdateAvailable)
+                return;
+
+            _availableUpdate = result.Info;
+            Dispatcher.Invoke(() =>
+            {
+                if (_updateMenuItem is not null)
+                    _updateMenuItem.Text = $"Update Available (v{result.Info.LatestVersion})...";
+
+                _trayIcon.ShowBalloonTip(
+                    5000,
+                    "Workspaces Update Available",
+                    $"v{result.Info.LatestVersion} is ready. Click to open Settings → Updates.",
+                    Forms.ToolTipIcon.Info);
+            });
+        }
+        catch { }
+    }
+
+    private void PrepareForUpdateExit()
+    {
+        try
+        {
+            _sessionSaveTimer.Stop();
+            if (_config.Current.SaveAndRestoreSession)
+                _session.Save(_engine.ExportSessionState());
+            _engine.RestoreAllWindows();
+        }
+        catch { }
+
+        ReleaseInstanceMutex();
+    }
+
+    private void ReleaseInstanceMutex()
+    {
+        if (_instanceMutex is not null)
+        {
+            try { _instanceMutex.ReleaseMutex(); } catch { }
+            _instanceMutex.Dispose();
+            _instanceMutex = null;
+        }
     }
 
     private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e) => OnDisplaySettingsChanged();
@@ -360,21 +426,29 @@ public partial class App : System.Windows.Application
         });
     }
 
-    private void OpenSettings()
+    private void OpenSettings() => OpenSettingsTab("General");
+
+    private void OpenSettingsTab(string initialTab)
     {
         Dispatcher.Invoke(() =>
         {
             if (_settingsWindow is { IsVisible: true })
             {
-                _settingsWindow.Activate();
+                _settingsWindow.OpenTab(initialTab, _availableUpdate);
                 return;
             }
 
-            _settingsWindow = new SettingsWindow(_config, _monitors, updated =>
-            {
-                _config.Save(updated, notify: false);
-                return ApplyConfiguration(updated);
-            });
+            _settingsWindow = new SettingsWindow(
+                _config,
+                _monitors,
+                updated =>
+                {
+                    _config.Save(updated, notify: false);
+                    return ApplyConfiguration(updated);
+                },
+                PrepareForUpdateExit,
+                initialTab,
+                _availableUpdate);
             _settingsWindow.Closed += (_, _) => _settingsWindow = null;
             _settingsWindow.Show();
         });
@@ -429,7 +503,7 @@ public partial class App : System.Windows.Application
 
         _trayMenu.HandleCreated += (_, _) => ModernTrayMenuRenderer.ApplyRoundedCorners(_trayMenu.Handle);
 
-        var headerItem = new Forms.ToolStripMenuItem("Workspaces v1.4")
+        var headerItem = new Forms.ToolStripMenuItem($"Workspaces v{UpdateManager.CurrentVersionString}")
         {
             Enabled = false,
             Font = new Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold)
@@ -443,6 +517,8 @@ public partial class App : System.Windows.Application
         _trayMenu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
         _trayMenu.Items.Add("Save Session Now", null, (_, _) => SaveSessionManual());
         _trayMenu.Items.Add("Restore All Windows", null, (_, _) => _engine.RestoreAllWindows());
+        _updateMenuItem = new Forms.ToolStripMenuItem("Check for Updates...", null, (_, _) => OpenSettingsTab("Updates"));
+        _trayMenu.Items.Add(_updateMenuItem);
         _trayMenu.Items.Add(new Forms.ToolStripSeparator());
         _trayMenu.Items.Add("Exit", null, (_, _) => Shutdown());
 
@@ -460,29 +536,37 @@ public partial class App : System.Windows.Application
             Visible = true
         };
         _trayIcon.DoubleClick += (_, _) => OpenSettings();
+        _trayIcon.BalloonTipClicked += (_, _) => { if (_availableUpdate is not null) OpenSettingsTab("Updates"); };
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
-        if (_config.Current.SaveAndRestoreSession)
-            _session.Save(_engine.ExportSessionState());
+        if (_config is not null && _engine is not null)
+        {
+            if (_config.Current.SaveAndRestoreSession)
+                _session?.Save(_engine.ExportSessionState());
 
-        _engine.RestoreAllWindows();
-        _hotkeys.Dispose();
-        _config.Dispose();
+            _engine.RestoreAllWindows();
+        }
+        _hotkeys?.Dispose();
+        _config?.Dispose();
         foreach (var osd in _osdByMonitor.Values)
             osd.Close();
         foreach (var bar in _barsByMonitor.Values)
             bar.Close();
-        _sessionSaveTimer.Stop();
+        _sessionSaveTimer?.Stop();
         foreach (var overlay in _transitionOverlays.Values)
             overlay.Close();
         _overviewWindow?.Close();
         _settingsWindow?.Close();
-        _trayIcon.Visible = false;
-        _trayIcon.Dispose();
+        if (_trayIcon is not null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
         _customTrayIcon?.Dispose();
+        ReleaseInstanceMutex();
         base.OnExit(e);
     }
 }

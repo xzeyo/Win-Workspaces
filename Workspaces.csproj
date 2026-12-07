@@ -10,7 +10,8 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyTitle>Workspaces</AssemblyTitle>
     <Product>Workspaces</Product>
-    <Version>1.4.0</Version>
+    <Version>1.3.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

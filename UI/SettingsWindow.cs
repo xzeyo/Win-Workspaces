@@ -27,7 +27,8 @@ public sealed class SettingsWindow : Window
         new("OsdBar", VectorIcons.Dock, "OSD & Bar", "Interactive switch indicator positioning and floating monitor bar"),
         new("Monitors", VectorIcons.Monitors, "Monitors", "Visual display topology and per-monitor workspace controls"),
         new("Keybinds", VectorIcons.Keyboard, "Keybinds", "Global keyboard shortcuts for switching, moving, and swapping"),
-        new("Rules", VectorIcons.Pin, "App Rules", "Always-pinned and ignored applications")
+        new("Rules", VectorIcons.Pin, "App Rules", "Always-pinned and ignored applications"),
+        new("Updates", VectorIcons.Download, "Updates", "Check GitHub Releases and install updates seamlessly")
     ];
 
     private static readonly string[] ModifierPresets =
@@ -61,6 +62,10 @@ public sealed class SettingsWindow : Window
     private readonly ConfigManager _configManager;
     private readonly MonitorManager _monitors;
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
+    private readonly Action? _onPrepareExitForUpdate;
+    private readonly CancellationTokenSource _updateCts = new();
+    private UpdateInfo? _latestUpdateInfo;
+    private bool _isUpdateBusy;
 
     // Live editable state
     private WorkspaceMode _selectedMode;
@@ -169,6 +174,25 @@ public sealed class SettingsWindow : Window
     private readonly TextBox _pinnedProcsBox;
     private readonly TextBox _ignoredProcsBox;
 
+    // Updates tab controls
+    private readonly ToggleButton _checkUpdatesStartupToggle;
+    private readonly ToggleButton _includePrereleasesToggle;
+    private readonly TextBox _updateRepoBox;
+    private readonly TextBlock _updateHeadlineText;
+    private readonly TextBlock _updateDetailText;
+    private readonly Border _installKindBadge;
+    private readonly TextBlock _installKindBadgeText;
+    private readonly Button _checkUpdateBtn;
+    private readonly Button _installUpdateBtn;
+    private readonly Button _openReleaseBtn;
+    private readonly StackPanel _downloadProgressPanel;
+    private readonly Border _downloadProgressTrack;
+    private readonly Border _downloadProgressFill;
+    private readonly TextBlock _downloadProgressText;
+    private readonly Border _releaseNotesCard;
+    private readonly TextBlock _releaseNotesTitle;
+    private readonly TextBlock _releaseNotesText;
+
     // Custom theme editor
     private StackPanel _customEditor = null!;
     private Color _customBase;
@@ -177,11 +201,18 @@ public sealed class SettingsWindow : Window
     private Color _customAccent;
     private readonly Dictionary<string, (Border Chip, TextBlock HexLabel)> _customChips = [];
 
-    public SettingsWindow(ConfigManager configManager, MonitorManager monitors, Func<AppConfig, List<string>> onSaveAndApply)
+    public SettingsWindow(
+        ConfigManager configManager,
+        MonitorManager monitors,
+        Func<AppConfig, List<string>> onSaveAndApply,
+        Action? onPrepareExitForUpdate = null,
+        string initialTab = "General",
+        UpdateInfo? preloadedUpdate = null)
     {
         _configManager = configManager;
         _monitors = monitors;
         _onSaveAndApply = onSaveAndApply;
+        _onPrepareExitForUpdate = onPrepareExitForUpdate;
 
         _monitors.Refresh();
         var cfg = configManager.Current;
@@ -386,6 +417,124 @@ public sealed class SettingsWindow : Window
         _pinnedProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.PinnedProcesses), "Comma-separated process names, e.g. Spotify, Discord");
         _ignoredProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.IgnoredProcesses), "Comma-separated process names, e.g. Taskmgr, ShareX");
 
+        // Updates tab controls
+        _checkUpdatesStartupToggle = CreateToggleSwitch(cfg.Updates.CheckOnStartup);
+        _includePrereleasesToggle = CreateToggleSwitch(cfg.Updates.IncludePrereleases);
+        _updateRepoBox = CreateTextBox(cfg.Updates.Repository, "GitHub repository in owner/repo format (e.g. ZeyoYT/Win-Workspaces)");
+
+        var detectedKind = UpdateManager.DetectInstallKind();
+        _installKindBadgeText = new TextBlock
+        {
+            Text = detectedKind == InstallKind.Installed ? "INSTALLED" : "PORTABLE",
+            FontSize = 10,
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _installKindBadge = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _installKindBadgeText
+        };
+
+        _updateHeadlineText = new TextBlock
+        {
+            Text = $"Workspaces v{UpdateManager.CurrentVersionString}",
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold
+        };
+        _updateDetailText = new TextBlock
+        {
+            Text = detectedKind == InstallKind.Installed
+                ? "Installed edition detected — updates download and run the silent Windows Setup installer."
+                : "Portable edition detected — updates replace Workspaces.exe in-place and relaunch automatically.",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+
+        _checkUpdateBtn = CreateRoundedButton("Check for Updates", VectorIcons.Refresh);
+        _checkUpdateBtn.Click += async (_, _) => await RunUpdateCheckAsync();
+        _secondaryButtons.Add(_checkUpdateBtn);
+
+        _installUpdateBtn = CreateRoundedButton("Download & Install", VectorIcons.Download);
+        _installUpdateBtn.Margin = new Thickness(8, 0, 0, 0);
+        _installUpdateBtn.Visibility = Visibility.Collapsed;
+        _installUpdateBtn.Click += async (_, _) => await RunUpdateInstallAsync();
+
+        _openReleaseBtn = CreateRoundedButton("View Release", VectorIcons.ExternalLink);
+        _openReleaseBtn.Margin = new Thickness(8, 0, 0, 0);
+        _openReleaseBtn.Visibility = Visibility.Collapsed;
+        _openReleaseBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_latestUpdateInfo?.HtmlUrl))
+                Process.Start(new ProcessStartInfo { FileName = _latestUpdateInfo.HtmlUrl, UseShellExecute = true });
+        };
+        _secondaryButtons.Add(_openReleaseBtn);
+
+        _downloadProgressFill = new Border
+        {
+            Height = 6,
+            Width = 0,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(3)
+        };
+        _downloadProgressTrack = new Border
+        {
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            ClipToBounds = true,
+            Child = _downloadProgressFill
+        };
+        _downloadProgressText = new TextBlock
+        {
+            FontSize = 11.5,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        _downloadProgressPanel = new StackPanel
+        {
+            Margin = new Thickness(0, 12, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Children = { _downloadProgressTrack, _downloadProgressText }
+        };
+
+        _releaseNotesTitle = new TextBlock
+        {
+            Text = "Release Notes",
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        _releaseNotesText = new TextBlock
+        {
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 19
+        };
+        _releaseNotesCard = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 13, 16, 13),
+            Margin = new Thickness(0, 0, 0, 9),
+            Visibility = Visibility.Collapsed,
+            Child = new StackPanel
+            {
+                Children =
+                {
+                    _releaseNotesTitle,
+                    new ScrollViewer
+                    {
+                        MaxHeight = 190,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                        Content = _releaseNotesText
+                    }
+                }
+            }
+        };
+
         // Shell elements
         _rootShell = new Grid();
         _titleBar = new Border { Height = 40, BorderThickness = new Thickness(0), Padding = new Thickness(16, 0, 6, 0) };
@@ -435,7 +584,9 @@ public sealed class SettingsWindow : Window
 
         BuildPages();
         Content = BuildShell();
-        SelectTab("General", animate: false);
+        SelectTab(_pages.ContainsKey(initialTab) ? initialTab : "General", animate: false);
+        if (preloadedUpdate is not null)
+            ApplyUpdateInfoToUi(preloadedUpdate);
         ApplyThemeInPlace();
 
         StateChanged += (_, _) =>
@@ -449,6 +600,8 @@ public sealed class SettingsWindow : Window
 
         Closed += (_, _) =>
         {
+            _updateCts.Cancel();
+            _updateCts.Dispose();
             // Revert any un-saved drag previews back to the stored config.
             Surfaces.PanelAlpha = (int)Math.Round(Math.Clamp(_configManager.Current.PanelOpacity, 0, 100) * 2.55);
             Surfaces.ScrimAlpha = (int)Math.Round(Math.Clamp(_configManager.Current.ScrimOpacity, 0, 100) * 2.55);
@@ -585,7 +738,7 @@ public sealed class SettingsWindow : Window
         var sidebarDock = new DockPanel();
         var versionTag = new TextBlock
         {
-            Text = "Workspaces v1.4",
+            Text = $"Workspaces v{UpdateManager.CurrentVersionString}",
             FontSize = 11,
             Margin = new Thickness(12, 8, 8, 2),
             HorizontalAlignment = HorizontalAlignment.Left
@@ -1090,6 +1243,189 @@ public sealed class SettingsWindow : Window
         rules.Children.Add(CreateSettingCard("Ignored Processes", "Apps excluded from workspace management (comma-separated, e.g. Taskmgr, ShareX).", _ignoredProcsBox));
         rules.Children.Add(BuildRunningAppsHelperCard());
         _pages["Rules"] = rules;
+
+        // === 8. UPDATES ===
+        var updates = new StackPanel();
+
+        var heroHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        heroHeader.Children.Add(_updateHeadlineText);
+        heroHeader.Children.Add(_installKindBadge);
+
+        var heroButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
+        heroButtons.Children.Add(_checkUpdateBtn);
+        heroButtons.Children.Add(_installUpdateBtn);
+        heroButtons.Children.Add(_openReleaseBtn);
+
+        var heroContent = new StackPanel();
+        heroContent.Children.Add(heroHeader);
+        heroContent.Children.Add(_updateDetailText);
+        heroContent.Children.Add(heroButtons);
+        heroContent.Children.Add(_downloadProgressPanel);
+
+        _primaryLabels.Add(_updateHeadlineText);
+        _secondaryLabels.Add(_updateDetailText);
+        _secondaryLabels.Add(_downloadProgressText);
+        _primaryLabels.Add(_releaseNotesTitle);
+        _secondaryLabels.Add(_releaseNotesText);
+
+        var heroCard = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(18, 15, 18, 15),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = heroContent
+        };
+        _settingCards.Add(heroCard);
+        _settingCards.Add(_releaseNotesCard);
+
+        updates.Children.Add(heroCard);
+        updates.Children.Add(_releaseNotesCard);
+        updates.Children.Add(CreateSettingCard("Check for Updates on Startup", "Quietly check GitHub Releases a few seconds after Workspaces launches.", _checkUpdatesStartupToggle));
+        updates.Children.Add(CreateSettingCard("Include Pre-release Builds", "Receive beta and release-candidate builds in addition to stable releases.", _includePrereleasesToggle));
+        updates.Children.Add(CreateSettingCard("GitHub Repository", "Source repository for release checks (owner/repo).", _updateRepoBox));
+        _pages["Updates"] = updates;
+    }
+
+    public void OpenTab(string tabKey, UpdateInfo? updateInfo = null)
+    {
+        if (updateInfo is not null)
+            ApplyUpdateInfoToUi(updateInfo);
+
+        if (_pages.ContainsKey(tabKey))
+            SelectTab(tabKey, animate: true);
+
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+
+        Activate();
+    }
+
+    private async Task RunUpdateCheckAsync()
+    {
+        if (_isUpdateBusy) return;
+        _isUpdateBusy = true;
+        _checkUpdateBtn.IsEnabled = false;
+        _installUpdateBtn.IsEnabled = false;
+        _updateDetailText.Text = "Checking GitHub Releases...";
+        _downloadProgressPanel.Visibility = Visibility.Collapsed;
+
+        try
+        {
+            string repo = string.IsNullOrWhiteSpace(_updateRepoBox.Text)
+                ? _configManager.Current.Updates.Repository
+                : _updateRepoBox.Text.Trim();
+            bool includePre = _includePrereleasesToggle.IsChecked ?? false;
+
+            var result = await UpdateManager.CheckForUpdatesAsync(repo, includePre, _updateCts.Token);
+            if (!result.Success || result.Info is null)
+            {
+                _updateHeadlineText.Text = $"Workspaces v{UpdateManager.CurrentVersionString}";
+                _updateDetailText.Text = result.ErrorMessage ?? "Could not check for updates.";
+                _installUpdateBtn.Visibility = Visibility.Collapsed;
+                _openReleaseBtn.Visibility = Visibility.Collapsed;
+                _releaseNotesCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            ApplyUpdateInfoToUi(result.Info);
+        }
+        finally
+        {
+            _isUpdateBusy = false;
+            _checkUpdateBtn.IsEnabled = true;
+            _installUpdateBtn.IsEnabled = true;
+        }
+    }
+
+    private void ApplyUpdateInfoToUi(UpdateInfo info)
+    {
+        _latestUpdateInfo = info;
+        _installKindBadgeText.Text = info.InstallKind == InstallKind.Installed ? "INSTALLED" : "PORTABLE";
+
+        if (info.IsUpdateAvailable)
+        {
+            string tag = info.IsPrerelease ? $"v{info.LatestVersion} (Pre-release)" : $"v{info.LatestVersion}";
+            _updateHeadlineText.Text = $"Update available: {tag}";
+
+            if (!string.IsNullOrWhiteSpace(info.DownloadUrl))
+            {
+                string modeNote = info.IsSetupAsset
+                    ? "Runs silent Windows Setup installer"
+                    : "Replaces Portable EXE in-place";
+                string sizeStr = info.AssetSizeBytes > 0 ? $" · {UpdateManager.FormatBytes(info.AssetSizeBytes)}" : "";
+                _updateDetailText.Text = $"Current: v{info.CurrentVersion}  →  Latest: v{info.LatestVersion} ({info.AssetName}{sizeStr}). {modeNote}.";
+                _installUpdateBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _updateDetailText.Text = $"v{info.LatestVersion} is available on GitHub, but no matching .exe asset was attached to the release.";
+                _installUpdateBtn.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            _updateHeadlineText.Text = $"You're up to date (v{info.CurrentVersion})";
+            string published = info.PublishedAt is { } dt ? $" · Released {dt.LocalDateTime:MMM d, yyyy}" : "";
+            _updateDetailText.Text = $"Latest GitHub release is v{info.LatestVersion}{published}.";
+            _installUpdateBtn.Visibility = Visibility.Collapsed;
+        }
+
+        _openReleaseBtn.Visibility = string.IsNullOrWhiteSpace(info.HtmlUrl) ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!string.IsNullOrWhiteSpace(info.ReleaseNotes))
+        {
+            _releaseNotesTitle.Text = $"{info.ReleaseName} — Release Notes";
+            _releaseNotesText.Text = info.ReleaseNotes.Trim();
+            _releaseNotesCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _releaseNotesCard.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task RunUpdateInstallAsync()
+    {
+        if (_isUpdateBusy || _latestUpdateInfo is null) return;
+        _isUpdateBusy = true;
+        _checkUpdateBtn.IsEnabled = false;
+        _installUpdateBtn.IsEnabled = false;
+        _downloadProgressPanel.Visibility = Visibility.Visible;
+        _downloadProgressFill.Width = 0;
+        _downloadProgressText.Text = $"Downloading {_latestUpdateInfo.AssetName}...";
+
+        try
+        {
+            var progress = new Progress<UpdateDownloadProgress>(p =>
+            {
+                double trackW = _downloadProgressTrack.ActualWidth > 0 ? _downloadProgressTrack.ActualWidth : 460;
+                _downloadProgressFill.Width = trackW * (p.Percentage / 100.0);
+                string totalStr = p.TotalBytes > 0 ? $" / {UpdateManager.FormatBytes(p.TotalBytes)}" : "";
+                _downloadProgressText.Text = $"Downloading {_latestUpdateInfo.AssetName}... {UpdateManager.FormatBytes(p.BytesDownloaded)}{totalStr} ({p.Percentage:0}%)";
+            });
+
+            var (success, error) = await UpdateManager.DownloadAndInstallAsync(
+                _latestUpdateInfo,
+                progress,
+                () => _onPrepareExitForUpdate?.Invoke(),
+                _updateCts.Token);
+
+            if (success)
+            {
+                _downloadProgressText.Text = "Applying update and restarting Workspaces...";
+                Application.Current.Shutdown();
+                return;
+            }
+
+            _downloadProgressText.Text = error ?? "Update failed.";
+        }
+        finally
+        {
+            _isUpdateBusy = false;
+            _checkUpdateBtn.IsEnabled = true;
+            _installUpdateBtn.IsEnabled = true;
+        }
     }
 
     private Border BuildMonitorTopologyCard()
@@ -1842,6 +2178,14 @@ public sealed class SettingsWindow : Window
             btn.BorderBrush = surfaceBorder;
         }
 
+        _installKindBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _installKindBadgeText.Foreground = accentBrush;
+        _downloadProgressTrack.Background = ctrlBg;
+        _downloadProgressFill.Background = accentBrush;
+        _installUpdateBtn.Foreground = accentTextBrush;
+        _installUpdateBtn.Background = accentBrush;
+        _installUpdateBtn.BorderBrush = accentBrush;
+
         _saveButton.Foreground = accentTextBrush;
         _saveButton.Background = accentBrush;
         _saveButton.BorderBrush = accentBrush;
@@ -2021,6 +2365,12 @@ public sealed class SettingsWindow : Window
             {
                 PinnedProcesses = ParseList(_pinnedProcsBox.Text),
                 IgnoredProcesses = ParseList(_ignoredProcsBox.Text)
+            },
+            Updates = new UpdateConfig
+            {
+                CheckOnStartup = _checkUpdatesStartupToggle.IsChecked ?? true,
+                IncludePrereleases = _includePrereleasesToggle.IsChecked ?? false,
+                Repository = _updateRepoBox.Text.Trim()
             }
         };
 
@@ -2090,6 +2440,9 @@ public sealed class SettingsWindow : Window
         _restoreAllBox.Text = def.Keybinds.RestoreAll;
         _pinnedProcsBox.Text = string.Empty;
         _ignoredProcsBox.Text = string.Empty;
+        _checkUpdatesStartupToggle.IsChecked = def.Updates.CheckOnStartup;
+        _includePrereleasesToggle.IsChecked = def.Updates.IncludePrereleases;
+        _updateRepoBox.Text = def.Updates.Repository;
 
         _theme = ThemeManager.GetPalette(_selectedTheme);
         ThemeManager.ApplyToApplicationResources(_selectedTheme);

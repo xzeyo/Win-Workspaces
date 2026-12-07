@@ -26,6 +26,7 @@ public sealed class AppConfig
     public List<string> DisabledMonitors { get; set; } = [];
     public KeybindConfig Keybinds { get; set; } = new();
     public WindowRulesConfig Rules { get; set; } = new();
+    public UpdateConfig Updates { get; set; } = new();
 
     public void Normalize()
     {
@@ -38,6 +39,8 @@ public sealed class AppConfig
         DisabledMonitors ??= [];
         Keybinds ??= new KeybindConfig();
         Rules ??= new WindowRulesConfig();
+        Updates ??= new UpdateConfig();
+        if (string.IsNullOrWhiteSpace(Updates.Repository)) Updates.Repository = "ZeyoYT/Win-Workspaces";
 
         if (string.IsNullOrWhiteSpace(Keybinds.SwitchModifier)) Keybinds.SwitchModifier = "Alt";
         if (string.IsNullOrWhiteSpace(Keybinds.MoveModifier)) Keybinds.MoveModifier = "Alt+Shift";
@@ -87,4 +90,11 @@ public sealed class WindowRulesConfig
 {
     public List<string> IgnoredProcesses { get; set; } = [];
     public List<string> PinnedProcesses { get; set; } = [];
+}
+
+public sealed class UpdateConfig
+{
+    public bool CheckOnStartup { get; set; } = true;
+    public bool IncludePrereleases { get; set; } = false;
+    public string Repository { get; set; } = "ZeyoYT/Win-Workspaces";
 }
