@@ -148,7 +148,9 @@ public sealed class WorkspaceBarWindow : Window
         BarPosition position,
         bool autoHide,
         bool showHoverPreview,
-        ThemePalette theme)
+        ThemePalette theme,
+        WindowBackdrop backdrop,
+        int windowOpacity)
     {
         _monitor = monitor;
         _activeWorkspace = activeWorkspace;
