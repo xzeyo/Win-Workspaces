@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -9,13 +10,24 @@ using Workspaces.Core;
 namespace Workspaces.UI;
 
 /// <summary>
-/// Reusable, opaque, hardware-accelerated DirectX transition surface per monitor.
-/// Eliminates software layered-window (UpdateLayeredWindow) readback bottlenecks by
-/// capturing both outgoing and incoming workspace frames via fast Win32 BitBlt and
-/// animating them together at native monitor VSync via CompositionTarget.Rendering.
+/// Reusable, opaque, hardware-accelerated Direct3D transition surface per monitor.
+/// - Reuses a cached top-down 32bpp DIBSection + two persistent Bgr32 WriteableBitmaps
+///   (zero per-switch LOH / GPU texture reallocations and zero GC pauses mid-animation).
+/// - Disables DWM open/close transitions and rounded corners on the overlay itself.
+/// - Uses a 1-frame GPU texture upload warmup tick before starting the clock, and
+///   phase-locks frame progress to DWM's exact VSync timestamp (RenderingEventArgs.RenderingTime)
+///   with duplicate-tick deduplication for silky-smooth motion at 60/120/144/165Hz+.
 /// </summary>
 public sealed class WorkspaceTransitionOverlay : Window
 {
+    private enum AnimPhase
+    {
+        Idle,
+        WarmupFrame,
+        Running,
+        FinishPendingHide
+    }
+
     private readonly Grid _rootGrid;
     private readonly Image _outgoingImage;
     private readonly Border _outgoingDimmer;
@@ -26,7 +38,24 @@ public sealed class WorkspaceTransitionOverlay : Window
     private readonly ScaleTransform _outScale = new(1, 1);
     private readonly TranslateTransform _inTranslate = new();
     private readonly ScaleTransform _inScale = new(1, 1);
+    private readonly TranslateTransform _shadowTranslate = new();
     private readonly RectangleGeometry _inClip = new();
+
+    private readonly LinearGradientBrush _shadowLeftToRight;
+    private readonly LinearGradientBrush _shadowRightToLeft;
+    private readonly LinearGradientBrush _shadowTopToBottom;
+    private readonly LinearGradientBrush _shadowBottomToTop;
+
+    // Reusable zero-allocation capture buffers per monitor geometry
+    private IntPtr _memDc;
+    private IntPtr _dibBitmap;
+    private IntPtr _dibBits;
+    private IntPtr _oldBitmap;
+    private int _cachedW;
+    private int _cachedH;
+    private double _cachedDpiScale;
+    private WriteableBitmap? _outgoingBitmap;
+    private WriteableBitmap? _incomingBitmap;
 
     private MonitorState? _monitor;
     private IntPtr _hwnd;
@@ -34,7 +63,9 @@ public sealed class WorkspaceTransitionOverlay : Window
     private int _generation;
 
     // Active VSync animation state
-    private bool _animating;
+    private AnimPhase _phase = AnimPhase.Idle;
+    private TimeSpan _startRenderTime;
+    private TimeSpan _lastRenderTime = TimeSpan.MinValue;
     private long _startTimestamp;
     private double _durationMs;
     private int _direction;
@@ -44,13 +75,20 @@ public sealed class WorkspaceTransitionOverlay : Window
     public WorkspaceTransitionOverlay()
     {
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = false; // Crucial: keeps full Direct3D GPU hardware acceleration
+        AllowsTransparency = false; // Full Direct3D GPU hardware acceleration
         Background = Brushes.Black;
         Topmost = true;
         ShowInTaskbar = false;
         ShowActivated = false;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.Manual;
+        UseLayoutRounding = false;
+        SnapsToDevicePixels = false;
+
+        _shadowLeftToRight = MakeFrozenGradient(Color.FromArgb(0, 0, 0, 0), Color.FromArgb(145, 0, 0, 0), new Point(0, 0.5), new Point(1, 0.5));
+        _shadowRightToLeft = MakeFrozenGradient(Color.FromArgb(145, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), new Point(0, 0.5), new Point(1, 0.5));
+        _shadowTopToBottom = MakeFrozenGradient(Color.FromArgb(0, 0, 0, 0), Color.FromArgb(145, 0, 0, 0), new Point(0.5, 0), new Point(0.5, 1));
+        _shadowBottomToTop = MakeFrozenGradient(Color.FromArgb(145, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), new Point(0.5, 0), new Point(0.5, 1));
 
         var outGroup = new TransformGroup();
         outGroup.Children.Add(_outScale);
@@ -64,9 +102,11 @@ public sealed class WorkspaceTransitionOverlay : Window
         {
             Stretch = Stretch.Fill,
             RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = outGroup
+            RenderTransform = outGroup,
+            UseLayoutRounding = false,
+            SnapsToDevicePixels = false
         };
-        RenderOptions.SetBitmapScalingMode(_outgoingImage, BitmapScalingMode.LowQuality);
+        RenderOptions.SetBitmapScalingMode(_outgoingImage, BitmapScalingMode.Linear);
 
         _outgoingDimmer = new Border
         {
@@ -80,22 +120,26 @@ public sealed class WorkspaceTransitionOverlay : Window
             Stretch = Stretch.Fill,
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = inGroup,
-            Opacity = 0
+            Opacity = 0,
+            Visibility = Visibility.Hidden,
+            UseLayoutRounding = false,
+            SnapsToDevicePixels = false
         };
-        RenderOptions.SetBitmapScalingMode(_incomingImage, BitmapScalingMode.LowQuality);
+        RenderOptions.SetBitmapScalingMode(_incomingImage, BitmapScalingMode.Linear);
 
         _incomingEdgeShadow = new Border
         {
-            Width = 28,
-            HorizontalAlignment = HorizontalAlignment.Left,
             IsHitTestVisible = false,
-            Opacity = 0
+            Opacity = 0,
+            RenderTransform = _shadowTranslate
         };
 
         _rootGrid = new Grid
         {
             ClipToBounds = true,
-            Background = Brushes.Black
+            Background = Brushes.Black,
+            UseLayoutRounding = false,
+            SnapsToDevicePixels = false
         };
         _rootGrid.Children.Add(_outgoingImage);
         _rootGrid.Children.Add(_outgoingDimmer);
@@ -107,6 +151,13 @@ public sealed class WorkspaceTransitionOverlay : Window
         SourceInitialized += (_, _) => InitializeNativeStyles();
     }
 
+    private static LinearGradientBrush MakeFrozenGradient(Color from, Color to, Point start, Point end)
+    {
+        var b = new LinearGradientBrush(from, to, start, end);
+        b.Freeze();
+        return b;
+    }
+
     private void InitializeNativeStyles()
     {
         _hwnd = new WindowInteropHelper(this).Handle;
@@ -116,6 +167,23 @@ public sealed class WorkspaceTransitionOverlay : Window
         exStyle |= NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
         NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)exStyle);
 
+        // Disable Windows DWM open/close window animation so Show()/Hide() is instant and crisp
+        try
+        {
+            int disableTransitions = 1;
+            NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
+
+            int excludePeek = 1;
+            NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_EXCLUDED_FROM_PEEK, ref excludePeek, sizeof(int));
+
+            if (Environment.OSVersion.Version.Build >= 22000)
+            {
+                int noRound = NativeMethods.DWMWCP_DONOTROUND;
+                NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref noRound, sizeof(int));
+            }
+        }
+        catch { }
+
         if (Environment.OSVersion.Version.Build >= 19041)
         {
             _excludeFromCaptureSupported = NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
@@ -124,39 +192,37 @@ public sealed class WorkspaceTransitionOverlay : Window
 
     public bool PrepareBeforeSwitch(MonitorState monitor)
     {
-        StopAnimation(clearSources: false);
+        StopAnimation();
         _generation++;
         _monitor = monitor;
 
-        var outgoing = CaptureWorkArea(monitor);
-        if (outgoing is null)
+        if (!EnsureCaptureBuffers(monitor) || _outgoingBitmap is null)
+            return false;
+
+        if (!CaptureWorkAreaInto(monitor, _outgoingBitmap))
             return false;
 
         ResetTransforms();
-        _outgoingImage.Source = outgoing;
         _outgoingImage.Opacity = 1.0;
         _outgoingDimmer.Opacity = 0.0;
-        _incomingImage.Source = null;
+        _incomingImage.Visibility = Visibility.Hidden;
         _incomingImage.Opacity = 0.0;
         _incomingImage.Clip = null;
         _incomingEdgeShadow.Opacity = 0.0;
 
+        bool wasVisible = IsVisible;
         PositionToMonitor(monitor);
 
-        if (!IsVisible)
+        if (!wasVisible)
             Show();
 
-        // Ensure pixel-exact placement on mixed-DPI and negative-coordinate displays
-        if (_hwnd != IntPtr.Zero)
+        ApplyExactWindowBounds(monitor);
+        UpdateLayout();
+
+        // Ensure outgoing snapshot is presented before underlying windows hide
+        if (!wasVisible)
         {
-            NativeMethods.SetWindowPos(
-                _hwnd,
-                NativeMethods.HWND_TOPMOST,
-                monitor.WorkArea.Left,
-                monitor.WorkArea.Top,
-                monitor.WorkArea.Width,
-                monitor.WorkArea.Height,
-                NativeMethods.SWP_NOACTIVATE);
+            try { NativeMethods.DwmFlush(); } catch { }
         }
 
         return true;
@@ -166,13 +232,13 @@ public sealed class WorkspaceTransitionOverlay : Window
     {
         int gen = _generation;
         var monitor = _monitor;
-        if (monitor is null || !IsVisible)
+        if (monitor is null || !IsVisible || _incomingBitmap is null)
             return;
 
         try
         {
-            // Yield ~1-2 VSync frames so newly shown windows finish painting behind the excluded overlay
-            await Task.Delay(24);
+            // Give newly revealed windows a brief settle window to repaint their DWM surfaces
+            await Task.Delay(30);
             if (gen != _generation || !IsVisible)
                 return;
 
@@ -181,42 +247,29 @@ public sealed class WorkspaceTransitionOverlay : Window
             if (gen != _generation || !IsVisible)
                 return;
 
-            BitmapSource? incoming;
+            bool captured;
             if (_excludeFromCaptureSupported)
             {
-                incoming = CaptureWorkArea(monitor);
+                captured = CaptureWorkAreaInto(monitor, _incomingBitmap);
             }
             else
             {
                 Hide();
                 await Task.Delay(16);
                 if (gen != _generation) return;
-                incoming = CaptureWorkArea(monitor);
+                captured = CaptureWorkAreaInto(monitor, _incomingBitmap);
                 if (gen != _generation) return;
                 Show();
-                if (_hwnd != IntPtr.Zero)
-                {
-                    NativeMethods.SetWindowPos(
-                        _hwnd,
-                        NativeMethods.HWND_TOPMOST,
-                        monitor.WorkArea.Left,
-                        monitor.WorkArea.Top,
-                        monitor.WorkArea.Width,
-                        monitor.WorkArea.Height,
-                        NativeMethods.SWP_NOACTIVATE);
-                }
+                ApplyExactWindowBounds(monitor);
             }
 
-            if (gen != _generation || incoming is null)
+            if (gen != _generation || !captured)
             {
                 Cancel();
                 return;
             }
 
-            _incomingImage.Source = incoming;
-            _incomingImage.Opacity = 1.0;
             _isPortrait = monitor.Bounds.Height > monitor.Bounds.Width;
-
             _activeStyle = style == SwitchAnimationStyle.SlideAuto
                 ? (_isPortrait ? SwitchAnimationStyle.SlideVertical : SwitchAnimationStyle.Slide)
                 : style;
@@ -226,8 +279,10 @@ public sealed class WorkspaceTransitionOverlay : Window
 
             ConfigureInitialFrame();
 
-            _startTimestamp = Stopwatch.GetTimestamp();
-            _animating = true;
+            // Wait 1 render tick so WPF uploads the updated WriteableBitmap texture to Direct3D
+            // before starting the clock (prevents frame-1 upload stall / jump)
+            _lastRenderTime = TimeSpan.MinValue;
+            _phase = AnimPhase.WarmupFrame;
             CompositionTarget.Rendering += OnRenderFrame;
         }
         catch
@@ -239,7 +294,7 @@ public sealed class WorkspaceTransitionOverlay : Window
     public void Cancel()
     {
         _generation++;
-        StopAnimation(clearSources: true);
+        StopAnimation();
         if (IsVisible)
             Hide();
     }
@@ -253,6 +308,24 @@ public sealed class WorkspaceTransitionOverlay : Window
         Height = monitor.WorkArea.Height / scale;
     }
 
+    private void ApplyExactWindowBounds(MonitorState monitor)
+    {
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                monitor.WorkArea.Left,
+                monitor.WorkArea.Top,
+                monitor.WorkArea.Width,
+                monitor.WorkArea.Height,
+                NativeMethods.SWP_NOACTIVATE);
+        }
+    }
+
     private void ResetTransforms()
     {
         _outTranslate.X = 0;
@@ -263,6 +336,8 @@ public sealed class WorkspaceTransitionOverlay : Window
         _inTranslate.Y = 0;
         _inScale.ScaleX = 1.0;
         _inScale.ScaleY = 1.0;
+        _shadowTranslate.X = 0;
+        _shadowTranslate.Y = 0;
     }
 
     private void ConfigureInitialFrame()
@@ -270,20 +345,36 @@ public sealed class WorkspaceTransitionOverlay : Window
         ResetTransforms();
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : Height;
+
         _incomingImage.Clip = null;
+        _incomingImage.Visibility = Visibility.Visible;
+        _incomingImage.Opacity = 1.0;
         _incomingEdgeShadow.Opacity = 0;
 
         if (_activeStyle is SwitchAnimationStyle.Parallax or SwitchAnimationStyle.Deck)
         {
-            _incomingEdgeShadow.Background = _direction >= 0
-                ? new LinearGradientBrush(Color.FromArgb(0, 0, 0, 0), Color.FromArgb(145, 0, 0, 0), new Point(0, 0.5), new Point(1, 0.5))
-                : new LinearGradientBrush(Color.FromArgb(145, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), new Point(0, 0.5), new Point(1, 0.5));
+            if (_isPortrait)
+            {
+                _incomingEdgeShadow.Width = double.NaN;
+                _incomingEdgeShadow.Height = 28;
+                _incomingEdgeShadow.HorizontalAlignment = HorizontalAlignment.Stretch;
+                _incomingEdgeShadow.VerticalAlignment = VerticalAlignment.Top;
+                _incomingEdgeShadow.Background = _direction >= 0 ? _shadowTopToBottom : _shadowBottomToTop;
+            }
+            else
+            {
+                _incomingEdgeShadow.Width = 28;
+                _incomingEdgeShadow.Height = double.NaN;
+                _incomingEdgeShadow.HorizontalAlignment = HorizontalAlignment.Left;
+                _incomingEdgeShadow.VerticalAlignment = VerticalAlignment.Stretch;
+                _incomingEdgeShadow.Background = _direction >= 0 ? _shadowLeftToRight : _shadowRightToLeft;
+            }
             _incomingEdgeShadow.Opacity = 1.0;
         }
 
         if (_activeStyle == SwitchAnimationStyle.Wipe)
         {
-            _inClip.Rect = new Rect(0, 0, 0, h);
+            _inClip.Rect = _isPortrait ? new Rect(0, 0, w, 0) : new Rect(0, 0, 0, h);
             _incomingImage.Clip = _inClip;
         }
 
@@ -292,12 +383,45 @@ public sealed class WorkspaceTransitionOverlay : Window
 
     private void OnRenderFrame(object? sender, EventArgs e)
     {
-        if (!_animating)
+        if (_phase == AnimPhase.Idle)
             return;
 
-        double elapsedMs = (Stopwatch.GetTimestamp() - _startTimestamp) * 1000.0 / Stopwatch.Frequency;
-        double t = Math.Clamp(elapsedMs / _durationMs, 0.0, 1.0);
+        TimeSpan renderTime = e is RenderingEventArgs re ? re.RenderingTime : TimeSpan.Zero;
 
+        // Deduplicate WPF's multiple-fire-per-VSync behavior
+        if (renderTime != TimeSpan.Zero && renderTime == _lastRenderTime)
+            return;
+        _lastRenderTime = renderTime;
+
+        if (_phase == AnimPhase.WarmupFrame)
+        {
+            // Texture upload completed on this tick; start VSync-locked clock from here
+            _startRenderTime = renderTime;
+            _startTimestamp = Stopwatch.GetTimestamp();
+            _phase = AnimPhase.Running;
+            return;
+        }
+
+        if (_phase == AnimPhase.FinishPendingHide)
+        {
+            StopAnimation();
+            Hide();
+            return;
+        }
+
+        double elapsedMs;
+        if (renderTime != TimeSpan.Zero && _startRenderTime != TimeSpan.Zero)
+        {
+            elapsedMs = (renderTime - _startRenderTime).TotalMilliseconds;
+            if (elapsedMs < 0)
+                elapsedMs = (Stopwatch.GetTimestamp() - _startTimestamp) * 1000.0 / Stopwatch.Frequency;
+        }
+        else
+        {
+            elapsedMs = (Stopwatch.GetTimestamp() - _startTimestamp) * 1000.0 / Stopwatch.Frequency;
+        }
+
+        double t = Math.Clamp(elapsedMs / _durationMs, 0.0, 1.0);
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : Height;
 
@@ -305,8 +429,8 @@ public sealed class WorkspaceTransitionOverlay : Window
 
         if (t >= 1.0)
         {
-            StopAnimation(clearSources: true);
-            Hide();
+            // Present the exact resting frame (t = 1.0) for 1 VSync before hiding the overlay
+            _phase = AnimPhase.FinishPendingHide;
         }
     }
 
@@ -336,37 +460,68 @@ public sealed class WorkspaceTransitionOverlay : Window
             }
             case SwitchAnimationStyle.Parallax:
             {
-                // Outgoing drifts slowly (32%) and dims while incoming glides cleanly over it
-                double inX = (_direction * w) * (1.0 - ease);
-                _outTranslate.X = -_direction * w * 0.32 * ease;
-                _outgoingDimmer.Opacity = 0.45 * ease;
-                _inTranslate.X = inX;
+                _outgoingDimmer.Opacity = 0.42 * ease;
                 _incomingImage.Opacity = 1.0;
-                _incomingEdgeShadow.RenderTransform = new TranslateTransform(_direction >= 0 ? inX - 28 : inX + w, 0);
-                _incomingEdgeShadow.Opacity = 1.0 - (t * 0.7);
+                _incomingEdgeShadow.Opacity = 1.0 - (t * 0.75);
+
+                if (_isPortrait)
+                {
+                    double inY = (_direction * h) * (1.0 - ease);
+                    _outTranslate.Y = -_direction * h * 0.30 * ease;
+                    _inTranslate.Y = inY;
+                    _shadowTranslate.X = 0;
+                    _shadowTranslate.Y = _direction >= 0 ? inY - 28 : inY + h;
+                }
+                else
+                {
+                    double inX = (_direction * w) * (1.0 - ease);
+                    _outTranslate.X = -_direction * w * 0.30 * ease;
+                    _inTranslate.X = inX;
+                    _shadowTranslate.X = _direction >= 0 ? inX - 28 : inX + w;
+                    _shadowTranslate.Y = 0;
+                }
                 break;
             }
             case SwitchAnimationStyle.Deck:
             {
-                // Card-deck depth: outgoing recedes slightly (1.0 -> 0.91) while incoming sweeps across
-                double s = 1.0 - (0.09 * ease);
+                double s = 1.0 - (0.08 * ease);
                 _outScale.ScaleX = s;
                 _outScale.ScaleY = s;
-                _outgoingDimmer.Opacity = 0.5 * ease;
-
-                double inX = (_direction * w) * (1.0 - ease);
-                _inTranslate.X = inX;
+                _outgoingDimmer.Opacity = 0.48 * ease;
                 _incomingImage.Opacity = 1.0;
-                _incomingEdgeShadow.RenderTransform = new TranslateTransform(_direction >= 0 ? inX - 28 : inX + w, 0);
-                _incomingEdgeShadow.Opacity = 1.0 - (t * 0.7);
+                _incomingEdgeShadow.Opacity = 1.0 - (t * 0.75);
+
+                if (_isPortrait)
+                {
+                    double inY = (_direction * h) * (1.0 - ease);
+                    _inTranslate.Y = inY;
+                    _shadowTranslate.X = 0;
+                    _shadowTranslate.Y = _direction >= 0 ? inY - 28 : inY + h;
+                }
+                else
+                {
+                    double inX = (_direction * w) * (1.0 - ease);
+                    _inTranslate.X = inX;
+                    _shadowTranslate.X = _direction >= 0 ? inX - 28 : inX + w;
+                    _shadowTranslate.Y = 0;
+                }
                 break;
             }
             case SwitchAnimationStyle.Wipe:
             {
-                double revealW = Math.Max(0, w * ease);
-                double clipX = _direction >= 0 ? (w - revealW) : 0;
-                _inClip.Rect = new Rect(clipX, 0, revealW, h);
-                _outgoingDimmer.Opacity = 0.18 * ease;
+                if (_isPortrait)
+                {
+                    double revealH = Math.Max(0, h * ease);
+                    double clipY = _direction >= 0 ? (h - revealH) : 0;
+                    _inClip.Rect = new Rect(0, clipY, w, revealH);
+                }
+                else
+                {
+                    double revealW = Math.Max(0, w * ease);
+                    double clipX = _direction >= 0 ? (w - revealW) : 0;
+                    _inClip.Rect = new Rect(clipX, 0, revealW, h);
+                }
+                _outgoingDimmer.Opacity = 0.16 * ease;
                 _incomingImage.Opacity = 1.0;
                 break;
             }
@@ -391,8 +546,8 @@ public sealed class WorkspaceTransitionOverlay : Window
             }
             case SwitchAnimationStyle.Zoom:
             {
-                double outS = 1.0 - (0.06 * ease);
-                double inS = 1.06 - (0.06 * ease);
+                double outS = 1.0 - (0.055 * ease);
+                double inS = 1.055 - (0.055 * ease);
                 _outScale.ScaleX = outS;
                 _outScale.ScaleY = outS;
                 _outgoingImage.Opacity = 1.0 - ease;
@@ -404,8 +559,7 @@ public sealed class WorkspaceTransitionOverlay : Window
             }
             case SwitchAnimationStyle.SlideZoom:
             {
-                // Both panels gently dip to 0.94 mid-flight and settle back to 1.0
-                double dip = Math.Sin(t * Math.PI) * 0.065;
+                double dip = Math.Sin(t * Math.PI) * 0.06;
                 double s = 1.0 - dip;
                 _outScale.ScaleX = s;
                 _outScale.ScaleY = s;
@@ -438,25 +592,182 @@ public sealed class WorkspaceTransitionOverlay : Window
         }
     }
 
-    private void StopAnimation(bool clearSources)
+    private void StopAnimation()
     {
-        if (_animating)
+        if (_phase != AnimPhase.Idle)
         {
-            _animating = false;
+            _phase = AnimPhase.Idle;
             CompositionTarget.Rendering -= OnRenderFrame;
         }
+        _incomingImage.Clip = null;
+    }
 
-        if (clearSources)
+    private bool EnsureCaptureBuffers(MonitorState monitor)
+    {
+        int w = monitor.WorkArea.Width;
+        int h = monitor.WorkArea.Height;
+        if (w <= 0 || h <= 0)
+            return false;
+
+        double dpiScale = monitor.DpiScale > 0 ? monitor.DpiScale : 1.0;
+
+        if (_memDc != IntPtr.Zero
+            && _dibBitmap != IntPtr.Zero
+            && _dibBits != IntPtr.Zero
+            && _cachedW == w
+            && _cachedH == h
+            && Math.Abs(_cachedDpiScale - dpiScale) < 0.001
+            && _outgoingBitmap is not null
+            && _incomingBitmap is not null)
         {
-            _outgoingImage.Source = null;
-            _incomingImage.Source = null;
-            _incomingImage.Clip = null;
+            return true;
         }
+
+        ReleaseCaptureBuffers();
+
+        IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            _memDc = NativeMethods.CreateCompatibleDC(screenDc);
+            if (_memDc == IntPtr.Zero)
+                return false;
+
+            var bmi = new NativeMethods.BITMAPINFO
+            {
+                bmiHeader = new NativeMethods.BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
+                    biWidth = w,
+                    biHeight = -h, // Top-down DIB matching WPF WriteableBitmap layout
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = NativeMethods.BI_RGB
+                }
+            };
+
+            _dibBitmap = NativeMethods.CreateDIBSection(screenDc, ref bmi, NativeMethods.DIB_RGB_COLORS, out _dibBits, IntPtr.Zero, 0);
+            if (_dibBitmap == IntPtr.Zero || _dibBits == IntPtr.Zero)
+            {
+                ReleaseCaptureBuffers();
+                return false;
+            }
+
+            _oldBitmap = NativeMethods.SelectObject(_memDc, _dibBitmap);
+
+            double dpi = 96.0 * dpiScale;
+            _outgoingBitmap = new WriteableBitmap(w, h, dpi, dpi, PixelFormats.Bgr32, null);
+            _incomingBitmap = new WriteableBitmap(w, h, dpi, dpi, PixelFormats.Bgr32, null);
+
+            _outgoingImage.Source = _outgoingBitmap;
+            _incomingImage.Source = _incomingBitmap;
+
+            _cachedW = w;
+            _cachedH = h;
+            _cachedDpiScale = dpiScale;
+            return true;
+        }
+        catch
+        {
+            ReleaseCaptureBuffers();
+            return false;
+        }
+        finally
+        {
+            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    private bool CaptureWorkAreaInto(MonitorState monitor, WriteableBitmap target)
+    {
+        if (_memDc == IntPtr.Zero || _dibBits == IntPtr.Zero)
+            return false;
+
+        IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            if (!NativeMethods.BitBlt(
+                _memDc, 0, 0, _cachedW, _cachedH,
+                screenDc, monitor.WorkArea.Left, monitor.WorkArea.Top,
+                NativeMethods.SRCCOPY))
+            {
+                return false;
+            }
+
+            NativeMethods.GdiFlush();
+        }
+        finally
+        {
+            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+
+        int srcStride = _cachedW * 4;
+        int dstStride = target.BackBufferStride;
+
+        target.Lock();
+        try
+        {
+            if (srcStride == dstStride)
+            {
+                NativeMethods.CopyMemory(target.BackBuffer, _dibBits, (nuint)(srcStride * _cachedH));
+            }
+            else
+            {
+                int rowBytes = Math.Min(srcStride, dstStride);
+                for (int y = 0; y < _cachedH; y++)
+                {
+                    NativeMethods.CopyMemory(
+                        target.BackBuffer + (y * dstStride),
+                        _dibBits + (y * srcStride),
+                        (nuint)rowBytes);
+                }
+            }
+
+            target.AddDirtyRect(new Int32Rect(0, 0, _cachedW, _cachedH));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            target.Unlock();
+        }
+    }
+
+    private void ReleaseCaptureBuffers()
+    {
+        if (_oldBitmap != IntPtr.Zero && _memDc != IntPtr.Zero)
+            NativeMethods.SelectObject(_memDc, _oldBitmap);
+        _oldBitmap = IntPtr.Zero;
+
+        if (_dibBitmap != IntPtr.Zero)
+            NativeMethods.DeleteObject(_dibBitmap);
+        _dibBitmap = IntPtr.Zero;
+        _dibBits = IntPtr.Zero;
+
+        if (_memDc != IntPtr.Zero)
+            NativeMethods.DeleteDC(_memDc);
+        _memDc = IntPtr.Zero;
+
+        _outgoingImage.Source = null;
+        _incomingImage.Source = null;
+        _outgoingBitmap = null;
+        _incomingBitmap = null;
+        _cachedW = 0;
+        _cachedH = 0;
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        StopAnimation(clearSources: true);
+        StopAnimation();
+        ReleaseCaptureBuffers();
         base.OnClosed(e);
     }
 
@@ -471,62 +782,9 @@ public sealed class WorkspaceTransitionOverlay : Window
 
     private static double EaseOutBackSubtle(double t)
     {
-        const double c1 = 0.85;
+        const double c1 = 0.72;
         const double c3 = c1 + 1.0;
         double u = t - 1.0;
         return 1.0 + c3 * u * u * u + c1 * u * u;
-    }
-
-    private static BitmapSource? CaptureWorkArea(MonitorState monitor)
-    {
-        int w = monitor.WorkArea.Width;
-        int h = monitor.WorkArea.Height;
-        if (w <= 0 || h <= 0)
-            return null;
-
-        IntPtr screenDc = NativeMethods.GetDC(IntPtr.Zero);
-        if (screenDc == IntPtr.Zero)
-            return null;
-
-        IntPtr memDc = IntPtr.Zero;
-        IntPtr hBitmap = IntPtr.Zero;
-        IntPtr oldObj = IntPtr.Zero;
-
-        try
-        {
-            memDc = NativeMethods.CreateCompatibleDC(screenDc);
-            hBitmap = NativeMethods.CreateCompatibleBitmap(screenDc, w, h);
-            if (memDc == IntPtr.Zero || hBitmap == IntPtr.Zero)
-                return null;
-
-            oldObj = NativeMethods.SelectObject(memDc, hBitmap);
-            if (!NativeMethods.BitBlt(memDc, 0, 0, w, h, screenDc, monitor.WorkArea.Left, monitor.WorkArea.Top, NativeMethods.SRCCOPY))
-                return null;
-
-            NativeMethods.SelectObject(memDc, oldObj);
-            oldObj = IntPtr.Zero;
-
-            var source = Imaging.CreateBitmapSourceFromHBitmap(
-                hBitmap,
-                IntPtr.Zero,
-                Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
-            source.Freeze();
-            return source;
-        }
-        catch
-        {
-            return null;
-        }
-        finally
-        {
-            if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero)
-                NativeMethods.SelectObject(memDc, oldObj);
-            if (hBitmap != IntPtr.Zero)
-                NativeMethods.DeleteObject(hBitmap);
-            if (memDc != IntPtr.Zero)
-                NativeMethods.DeleteDC(memDc);
-            NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
-        }
     }
 }

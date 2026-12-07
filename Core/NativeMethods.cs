@@ -26,6 +26,8 @@ public static class NativeMethods
     public const int WS_EX_NOACTIVATE = 0x08000000;
 
     public const uint GW_OWNER = 4;
+    public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+    public const int DWMWA_EXCLUDED_FROM_PEEK = 12;
     public const uint DWMWA_CLOAKED = 14;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -35,6 +37,7 @@ public static class NativeMethods
     public const int ACCENT_DISABLED = 0;
     public const int ACCENT_ENABLE_BLURBEHIND = 3;
     public const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4; // classic acrylic, works on every Win10/11 build
+    public const int DWMWCP_DONOTROUND = 1;
     public const int DWMWCP_ROUND = 2;
     public const int DWMSBT_AUTO = 0;
     public const int DWMSBT_NONE = 1;
@@ -44,6 +47,8 @@ public static class NativeMethods
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     public const uint SRCCOPY = 0x00CC0020;
+    public const uint DIB_RGB_COLORS = 0;
+    public const uint BI_RGB = 0;
 
     public const int WM_DISPLAYCHANGE = 0x007E;
     public const int WM_HOTKEY = 0x0312;
@@ -92,6 +97,29 @@ public static class NativeMethods
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct MARGINS
     {
         public int cxLeftWidth;
@@ -131,6 +159,15 @@ public static class NativeMethods
 
     [DllImport("gdi32.dll")]
     public static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool GdiFlush();
+
+    [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
+    public static extern void CopyMemory(IntPtr dest, IntPtr src, nuint count);
 
     [DllImport("gdi32.dll")]
     public static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, uint dwRop);

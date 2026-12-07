@@ -247,7 +247,15 @@ public partial class App : System.Windows.Application
             }
 
             if (overlay.PrepareBeforeSwitch(monitor))
+            {
                 _pendingTransitionDirection[monitor.Handle] = toWs >= fromWs ? 1 : -1;
+
+                // Keep Persistent Bar and OSD cleanly stacked above the transition surface
+                if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
+                    bar.BringToTopNoActivate();
+                if (_osdByMonitor.TryGetValue(monitor.Handle, out var osd))
+                    osd.BringToTopNoActivate();
+            }
         });
     }
 
@@ -266,8 +274,12 @@ public partial class App : System.Windows.Application
                     direction);
             }
 
+            // Fast zero-allocation active-pill highlight (avoids visual-tree rebuild during transition)
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
-                bar.UpdateState(monitor, activeWs, totalWs, _config.Current.PersistentBarPosition, _config.Current.AutoHidePersistentBar, _config.Current.ShowBarHoverPreview, theme, _config.Current.Backdrop, _config.Current.WindowOpacity);
+            {
+                bar.UpdateActiveWorkspace(activeWs);
+                bar.BringToTopNoActivate();
+            }
 
             // Debounce session persistence so window enumeration & disk I/O never stutter animations
             if (_config.Current.SaveAndRestoreSession)

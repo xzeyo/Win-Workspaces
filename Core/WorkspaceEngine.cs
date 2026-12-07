@@ -772,31 +772,33 @@ public sealed class WorkspaceEngine
 
         _activeWorkspacePerMonitor[monitor] = targetWorkspace;
 
+        var toHide = new List<IntPtr>();
+
+        // Pass 1: Reveal incoming & pinned windows first so they start repainting immediately behind the transition overlay
         foreach (var (hwnd, state) in _windowMap)
         {
             if (state.Monitor != monitor)
                 continue;
 
-            if (IsPinned(hwnd))
-            {
-                if (_hiddenWindows.Remove(hwnd))
-                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
-                continue;
-            }
-
-            if (state.Workspace == targetWorkspace)
+            if (IsPinned(hwnd) || state.Workspace == targetWorkspace)
             {
                 if (_hiddenWindows.Remove(hwnd))
                     NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
             }
             else
             {
-                if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
-                    _lastKnownRects[hwnd] = rect;
-
-                if (_hiddenWindows.Add(hwnd))
-                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+                toHide.Add(hwnd);
             }
+        }
+
+        // Pass 2: Hide outgoing windows
+        foreach (var hwnd in toHide)
+        {
+            if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+                _lastKnownRects[hwnd] = rect;
+
+            if (_hiddenWindows.Add(hwnd))
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
         }
 
         if (restoreFocus)

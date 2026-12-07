@@ -17,6 +17,15 @@ public sealed class WorkspaceOsdWindow : Window
     private readonly TextBlock _modeLabel;
     private readonly DispatcherTimer _hideTimer;
 
+    private readonly List<Border> _pillBorders = [];
+    private readonly List<TextBlock> _pillLabels = [];
+
+    private IntPtr _hwnd;
+    private int _builtCount = -1;
+    private bool _builtVertical;
+    private int _animGeneration;
+    private bool _isShowing;
+
     public WorkspaceOsdWindow()
     {
         WindowStyle = WindowStyle.None;
@@ -67,9 +76,9 @@ public sealed class WorkspaceOsdWindow : Window
             RenderTransform = _scaleTransform,
             Effect = new DropShadowEffect
             {
-                BlurRadius = 22,
-                ShadowDepth = 5,
-                Opacity = 0.48,
+                BlurRadius = 20,
+                ShadowDepth = 4,
+                Opacity = 0.44,
                 Color = Colors.Black
             },
             Child = container
@@ -78,20 +87,25 @@ public sealed class WorkspaceOsdWindow : Window
         Content = _outerBorder;
 
         _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(950) };
-        _hideTimer.Tick += (_, _) =>
-        {
-            _hideTimer.Stop();
-            var dur = TimeSpan.FromMilliseconds(200);
-            var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-            var fade = new DoubleAnimation(Opacity, 0, dur) { EasingFunction = ease };
-            var shrink = new DoubleAnimation(1.0, 0.94, dur) { EasingFunction = ease };
-            fade.Completed += (_, _) => Hide();
-            BeginAnimation(OpacityProperty, fade);
-            _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
-            _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
-        };
+        _hideTimer.Tick += (_, _) => StartHideAnimation();
 
         SourceInitialized += (_, _) => MakeClickThrough();
+    }
+
+    public void BringToTopNoActivate()
+    {
+        if (!IsVisible) return;
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
     }
 
     public void ShowIndicator(
@@ -104,9 +118,7 @@ public sealed class WorkspaceOsdWindow : Window
         ThemePalette theme)
     {
         _hideTimer.Stop();
-        BeginAnimation(OpacityProperty, null);
-        _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-        _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        _animGeneration++;
 
         bool isVertical = orientation switch
         {
@@ -114,6 +126,9 @@ public sealed class WorkspaceOsdWindow : Window
             OsdOrientation.Horizontal => false,
             _ => position is OsdPosition.Left or OsdPosition.Right
         };
+
+        bool structureChanged = _builtCount != totalWorkspaces || _builtVertical != isVertical;
+        bool wasVisible = IsVisible && _isShowing;
 
         _outerBorder.Background = Surfaces.PanelBrush(theme);
         _outerBorder.BorderBrush = Surfaces.EdgeBrush(theme);
@@ -126,34 +141,12 @@ public sealed class WorkspaceOsdWindow : Window
             _ => HorizontalAlignment.Center
         };
 
-        _pillsPanel.Orientation = isVertical ? Orientation.Vertical : Orientation.Horizontal;
-        _pillsPanel.Children.Clear();
-
-        for (int i = 1; i <= totalWorkspaces; i++)
+        if (structureChanged)
         {
-            bool isActive = i == activeWorkspace;
-            var pill = new Border
-            {
-                Width = isVertical ? 28 : (isActive ? 36 : 28),
-                Height = isVertical ? (isActive ? 34 : 26) : 28,
-                Margin = isVertical ? new Thickness(0, 2.5, 0, 2.5) : new Thickness(3, 0, 3, 0),
-                CornerRadius = new CornerRadius(8),
-                Background = ThemePalette.Brush(isActive ? theme.Accent : theme.PillInactive),
-                Effect = isActive
-                    ? new DropShadowEffect { BlurRadius = 10, ShadowDepth = 0, Opacity = 0.45, Color = theme.Accent }
-                    : null,
-                Child = new TextBlock
-                {
-                    Text = i.ToString(),
-                    Foreground = ThemePalette.Brush(isActive ? theme.AccentText : theme.TextPrimary),
-                    FontSize = 13,
-                    FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
-            };
-            _pillsPanel.Children.Add(pill);
+            RebuildPillTree(totalWorkspaces, isVertical);
         }
+
+        UpdatePillVisuals(activeWorkspace, isVertical, theme);
 
         _modeLabel.Foreground = ThemePalette.Brush(theme.TextSecondary);
         _modeLabel.FontSize = isVertical ? 9 : 10;
@@ -162,13 +155,196 @@ public sealed class WorkspaceOsdWindow : Window
             ? (mode == WorkspaceMode.Global ? "GLB" : "IND")
             : (mode == WorkspaceMode.Global ? "GLOBAL WORKSPACE" : "INDEPENDENT");
 
-        SizeToContent = SizeToContent.Manual;
-        SizeToContent = SizeToContent.WidthAndHeight;
+        if (structureChanged)
+        {
+            SizeToContent = SizeToContent.Manual;
+            SizeToContent = SizeToContent.WidthAndHeight;
+        }
 
-        Show();
-        UpdateLayout();
+        if (!wasVisible)
+        {
+            // Enter cleanly from hidden: start invisible so Show() + positioning never flashes
+            BeginAnimation(OpacityProperty, null);
+            _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+
+            Opacity = 0.0;
+            _scaleTransform.ScaleX = 0.95;
+            _scaleTransform.ScaleY = 0.95;
+
+            if (!IsVisible)
+                Show();
+            UpdateLayout();
+            PositionOnMonitor(monitor, position);
+
+            _isShowing = true;
+
+            var inDur = TimeSpan.FromMilliseconds(110);
+            var inEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+            BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, inDur) { EasingFunction = inEase });
+            _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.95, 1.0, inDur) { EasingFunction = inEase });
+            _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.95, 1.0, inDur) { EasingFunction = inEase });
+        }
+        else
+        {
+            // Already visible: NEVER drop opacity back to 0 or pop out/in!
+            double currentOpacity = Opacity;
+            double currentScale = _scaleTransform.ScaleX;
+
+            BeginAnimation(OpacityProperty, null);
+            _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+
+            if (structureChanged)
+                UpdateLayout();
+
+            PositionOnMonitor(monitor, position);
+
+            if (currentOpacity < 0.98)
+            {
+                var recoverDur = TimeSpan.FromMilliseconds(75);
+                var recoverEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+                BeginAnimation(OpacityProperty, new DoubleAnimation(currentOpacity, 1.0, recoverDur) { EasingFunction = recoverEase });
+                _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(currentScale, 1.0, recoverDur) { EasingFunction = recoverEase });
+                _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(currentScale, 1.0, recoverDur) { EasingFunction = recoverEase });
+            }
+            else
+            {
+                Opacity = 1.0;
+                _scaleTransform.ScaleX = 1.0;
+                _scaleTransform.ScaleY = 1.0;
+            }
+        }
+
+        _hideTimer.Start();
+    }
+
+    private void StartHideAnimation()
+    {
+        _hideTimer.Stop();
+        int gen = _animGeneration;
+
+        var dur = TimeSpan.FromMilliseconds(170);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(Opacity, 0.0, dur) { EasingFunction = ease };
+        var shrink = new DoubleAnimation(_scaleTransform.ScaleX, 0.95, dur) { EasingFunction = ease };
+
+        fade.Completed += (_, _) =>
+        {
+            if (gen != _animGeneration)
+                return;
+
+            _isShowing = false;
+            Hide();
+        };
+
+        BeginAnimation(OpacityProperty, fade);
+        _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
+        _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
+    }
+
+    private void RebuildPillTree(int totalWorkspaces, bool isVertical)
+    {
+        _pillsPanel.Orientation = isVertical ? Orientation.Vertical : Orientation.Horizontal;
+        _pillsPanel.Children.Clear();
+        _pillBorders.Clear();
+        _pillLabels.Clear();
+
+        for (int i = 1; i <= totalWorkspaces; i++)
+        {
+            var label = new TextBlock
+            {
+                Text = i.ToString(),
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var pill = new Border
+            {
+                Margin = isVertical ? new Thickness(0, 2.5, 0, 2.5) : new Thickness(3, 0, 3, 0),
+                CornerRadius = new CornerRadius(8),
+                Child = label
+            };
+
+            _pillBorders.Add(pill);
+            _pillLabels.Add(label);
+            _pillsPanel.Children.Add(pill);
+        }
+
+        _builtCount = totalWorkspaces;
+        _builtVertical = isVertical;
+    }
+
+    private void UpdatePillVisuals(int activeWorkspace, bool isVertical, ThemePalette theme)
+    {
+        var accentBrush = ThemePalette.Brush(theme.Accent);
+        var inactiveBrush = ThemePalette.Brush(theme.PillInactive);
+        var accentText = ThemePalette.Brush(theme.AccentText);
+        var primaryText = ThemePalette.Brush(theme.TextPrimary);
+
+        for (int i = 0; i < _pillBorders.Count; i++)
+        {
+            bool isActive = (i + 1) == activeWorkspace;
+            var pill = _pillBorders[i];
+            var label = _pillLabels[i];
+
+            pill.Width = isVertical ? 28 : (isActive ? 36 : 28);
+            pill.Height = isVertical ? (isActive ? 34 : 26) : 28;
+            pill.Background = isActive ? accentBrush : inactiveBrush;
+
+            label.Foreground = isActive ? accentText : primaryText;
+            label.FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium;
+        }
+    }
+
+    private void PositionOnMonitor(MonitorState monitor, OsdPosition position)
+    {
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
 
         double scale = monitor.DpiScale > 0 ? monitor.DpiScale : 1.0;
+
+        if (_hwnd != IntPtr.Zero && NativeMethods.GetWindowRect(_hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+        {
+            int w = rect.Width;
+            int h = rect.Height;
+            int x;
+            int y;
+
+            switch (position)
+            {
+                case OsdPosition.Top:
+                    x = monitor.WorkArea.Left + (monitor.WorkArea.Width - w) / 2;
+                    y = monitor.WorkArea.Top + (int)Math.Round(36 * scale);
+                    break;
+                case OsdPosition.Left:
+                    x = monitor.WorkArea.Left + (int)Math.Round(6 * scale);
+                    y = monitor.WorkArea.Top + (monitor.WorkArea.Height - h) / 2;
+                    break;
+                case OsdPosition.Right:
+                    x = monitor.WorkArea.Right - w - (int)Math.Round(6 * scale);
+                    y = monitor.WorkArea.Top + (monitor.WorkArea.Height - h) / 2;
+                    break;
+                case OsdPosition.Center:
+                    x = monitor.WorkArea.Left + (monitor.WorkArea.Width - w) / 2;
+                    y = monitor.WorkArea.Top + (monitor.WorkArea.Height - h) / 2;
+                    break;
+                default:
+                    x = monitor.WorkArea.Left + (monitor.WorkArea.Width - w) / 2;
+                    y = monitor.WorkArea.Bottom - h - (int)Math.Round(44 * scale);
+                    break;
+            }
+
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                x, y, 0, 0,
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+            return;
+        }
+
+        // Fallback if HWND rect is not ready yet
         double monLeft = monitor.WorkArea.Left / scale;
         double monTop = monitor.WorkArea.Top / scale;
         double monWidth = monitor.WorkArea.Width / scale;
@@ -180,14 +356,14 @@ public sealed class WorkspaceOsdWindow : Window
         {
             case OsdPosition.Top:
                 Left = monLeft + (monWidth - ActualWidth) / 2.0;
-                Top = monTop + 44;
+                Top = monTop + 36;
                 break;
             case OsdPosition.Left:
-                Left = monLeft + 10;
+                Left = monLeft + 6;
                 Top = monTop + (monHeight - ActualHeight) / 2.0;
                 break;
             case OsdPosition.Right:
-                Left = monRight - ActualWidth - 10;
+                Left = monRight - ActualWidth - 6;
                 Top = monTop + (monHeight - ActualHeight) / 2.0;
                 break;
             case OsdPosition.Center:
@@ -196,25 +372,28 @@ public sealed class WorkspaceOsdWindow : Window
                 break;
             default:
                 Left = monLeft + (monWidth - ActualWidth) / 2.0;
-                Top = monBottom - ActualHeight - 52;
+                Top = monBottom - ActualHeight - 44;
                 break;
         }
-
-        var inDur = TimeSpan.FromMilliseconds(140);
-        var inEase = new CubicEase { EasingMode = EasingMode.EaseOut };
-        BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, inDur) { EasingFunction = inEase });
-        _scaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.92, 1.0, inDur) { EasingFunction = inEase });
-        _scaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.92, 1.0, inDur) { EasingFunction = inEase });
-
-        _hideTimer.Start();
     }
-
 
     private void MakeClickThrough()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        _hwnd = new WindowInteropHelper(this).Handle;
+        if (_hwnd == IntPtr.Zero) return;
+
+        long exStyle = NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
         exStyle |= NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
-        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)exStyle);
+        NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)exStyle);
+
+        try
+        {
+            int disableTransitions = 1;
+            NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
+
+            if (Environment.OSVersion.Version.Build >= 19041)
+                NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+        }
+        catch { }
     }
 }

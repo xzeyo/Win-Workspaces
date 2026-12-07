@@ -320,8 +320,20 @@ public sealed class WorkspaceHoverPreviewWindow : Window
     private void MakeClickThrough()
     {
         _hwnd = new WindowInteropHelper(this).Handle;
+        if (_hwnd == IntPtr.Zero) return;
+
         long exStyle = NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
         exStyle |= NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
         NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)exStyle);
+
+        try
+        {
+            int disableTransitions = 1;
+            NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
+
+            if (Environment.OSVersion.Version.Build >= 19041)
+                NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+        }
+        catch { }
     }
 }

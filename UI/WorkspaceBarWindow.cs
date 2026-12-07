@@ -25,9 +25,14 @@ public sealed class WorkspaceBarWindow : Window
     private readonly DispatcherTimer _previewShowTimer;
     private readonly DispatcherTimer _previewHideTimer;
 
+    private readonly List<Border> _pillBorders = [];
+    private readonly List<TextBlock> _pillLabels = [];
+
     private WorkspaceHoverPreviewWindow? _hoverPreview;
     private int? _pendingPreviewWs;
     private Border? _pendingPreviewPill;
+    private IntPtr _hwnd;
+    private int _hoveredWorkspace = -1;
 
     private MonitorState _monitor;
     private int _activeWorkspace;
@@ -141,6 +146,38 @@ public sealed class WorkspaceBarWindow : Window
         ApplyAutoHideMode();
     }
 
+    public void BringToTopNoActivate()
+    {
+        if (!IsVisible) return;
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            NativeMethods.SetWindowPos(
+                _hwnd,
+                NativeMethods.HWND_TOPMOST,
+                0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+    }
+
+    /// <summary>
+    /// Fast zero-allocation in-place active workspace update used during switches
+    /// so the bar never tears down its visual tree or stalls transition animations.
+    /// </summary>
+    public void UpdateActiveWorkspace(int activeWorkspace)
+    {
+        if (_activeWorkspace == activeWorkspace && _pillBorders.Count == _totalWorkspaces)
+            return;
+
+        _activeWorkspace = activeWorkspace;
+        if (_pillBorders.Count == _totalWorkspaces)
+            UpdatePillStylesInPlace();
+        else
+            RebuildPills();
+    }
+
     public void UpdateState(
         MonitorState monitor,
         int activeWorkspace,
@@ -152,6 +189,11 @@ public sealed class WorkspaceBarWindow : Window
         WindowBackdrop backdrop,
         int windowOpacity)
     {
+        bool countChanged = _totalWorkspaces != totalWorkspaces;
+        bool posChanged = _position != position || !_monitor.WorkArea.Equals(monitor.WorkArea);
+        bool themeChanged = _theme != theme;
+        bool autoHideChanged = _autoHide != autoHide;
+
         _monitor = monitor;
         _activeWorkspace = activeWorkspace;
         _totalWorkspaces = totalWorkspaces;
@@ -165,9 +207,16 @@ public sealed class WorkspaceBarWindow : Window
         if (!_showHoverPreview)
             HideHoverPreviewImmediately();
 
-        RebuildPills();
-        Reposition();
-        ApplyAutoHideMode();
+        if (countChanged || themeChanged || _pillBorders.Count != _totalWorkspaces)
+            RebuildPills();
+        else
+            UpdatePillStylesInPlace();
+
+        if (posChanged || countChanged)
+            Reposition();
+
+        if (autoHideChanged)
+            ApplyAutoHideMode();
     }
 
     public void Reposition()
@@ -206,7 +255,6 @@ public sealed class WorkspaceBarWindow : Window
         _pendingPreviewWs = workspace;
         _pendingPreviewPill = pill;
 
-        // Instant swap if already showing another workspace preview; slight debounce on initial hover
         if (_hoverPreview is { IsVisible: true, Opacity: > 0.2 })
         {
             _previewShowTimer.Stop();
@@ -257,10 +305,7 @@ public sealed class WorkspaceBarWindow : Window
             _hoverPreview ??= new WorkspaceHoverPreviewWindow();
             _hoverPreview.ShowPreview(data, _theme, _backdrop, _windowOpacity, pillCenterPx, barEdgePx.Y, _position);
         }
-        catch
-        {
-            // Pill may have been detached during live rebuild
-        }
+        catch { }
     }
 
     private void ApplyAutoHideMode()
@@ -392,49 +437,72 @@ public sealed class WorkspaceBarWindow : Window
         base.OnClosed(e);
     }
 
+    private void UpdatePillStylesInPlace()
+    {
+        var accentBrush = ThemePalette.Brush(_theme.Accent);
+        var hoverBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
+        var inactiveBrush = ThemePalette.Brush(_theme.PillInactive);
+        var accentText = ThemePalette.Brush(_theme.AccentText);
+        var primaryText = ThemePalette.Brush(_theme.TextPrimary);
+
+        for (int i = 0; i < _pillBorders.Count; i++)
+        {
+            int ws = i + 1;
+            bool isActive = ws == _activeWorkspace;
+            bool isHovered = ws == _hoveredWorkspace;
+
+            var pill = _pillBorders[i];
+            var label = _pillLabels[i];
+
+            pill.Width = isActive ? 32 : 24;
+            pill.Background = isActive ? accentBrush : (isHovered ? hoverBrush : inactiveBrush);
+
+            label.Foreground = isActive ? accentText : primaryText;
+            label.FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium;
+        }
+    }
+
     private void RebuildPills()
     {
         _outerBorder.Background = Surfaces.PanelBrush(_theme);
         _outerBorder.BorderBrush = Surfaces.EdgeBrush(_theme);
 
         _pillsPanel.Children.Clear();
+        _pillBorders.Clear();
+        _pillLabels.Clear();
 
         for (int i = 1; i <= _totalWorkspaces; i++)
         {
             int ws = i;
-            bool isActive = ws == _activeWorkspace;
+            var label = new TextBlock
+            {
+                Text = ws.ToString(),
+                FontSize = 11.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
 
             var pill = new Border
             {
-                Width = isActive ? 32 : 24,
                 Height = 24,
                 Margin = new Thickness(2.5, 0, 2.5, 0),
                 CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 Cursor = Cursors.Hand,
-                Background = ThemePalette.Brush(isActive ? _theme.Accent : _theme.PillInactive),
-                Effect = isActive
-                    ? new DropShadowEffect { BlurRadius = 8, ShadowDepth = 0, Opacity = 0.4, Color = _theme.Accent }
-                    : null,
-                Child = new TextBlock
-                {
-                    Text = ws.ToString(),
-                    Foreground = ThemePalette.Brush(isActive ? _theme.AccentText : _theme.TextPrimary),
-                    FontSize = 11.5,
-                    FontWeight = isActive ? FontWeights.Bold : FontWeights.Medium,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                Child = label
             };
 
             pill.MouseEnter += (_, _) =>
             {
-                if (!isActive)
+                _hoveredWorkspace = ws;
+                if (ws != _activeWorkspace)
                     pill.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75));
                 ScheduleHoverPreview(ws, pill);
             };
             pill.MouseLeave += (_, _) =>
             {
-                if (!isActive)
+                if (_hoveredWorkspace == ws)
+                    _hoveredWorkspace = -1;
+                if (ws != _activeWorkspace)
                     pill.Background = ThemePalette.Brush(_theme.PillInactive);
                 ScheduleHideHoverPreview();
             };
@@ -443,8 +511,13 @@ public sealed class WorkspaceBarWindow : Window
                 HideHoverPreviewImmediately();
                 _onSelectWorkspace(_monitor.Handle, ws);
             };
+
+            _pillBorders.Add(pill);
+            _pillLabels.Add(label);
             _pillsPanel.Children.Add(pill);
         }
+
+        UpdatePillStylesInPlace();
 
         _pillsPanel.Children.Add(new Border
         {
@@ -480,9 +553,21 @@ public sealed class WorkspaceBarWindow : Window
 
     private void SetNoActivateStyle()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        _hwnd = new WindowInteropHelper(this).Handle;
+        if (_hwnd == IntPtr.Zero) return;
+
+        long exStyle = NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
         exStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
-        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)exStyle);
+        NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)exStyle);
+
+        try
+        {
+            int disableTransitions = 1;
+            NativeMethods.DwmSetWindowAttribute(_hwnd, NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref disableTransitions, sizeof(int));
+
+            if (Environment.OSVersion.Version.Build >= 19041)
+                NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+        }
+        catch { }
     }
 }
