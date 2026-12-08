@@ -29,6 +29,7 @@ public partial class App : System.Windows.Application
     private readonly Dictionary<IntPtr, WorkspaceOsdWindow> _osdByMonitor = [];
     private readonly Dictionary<IntPtr, WorkspaceBarWindow> _barsByMonitor = [];
     private readonly Dictionary<IntPtr, WorkspaceTransitionOverlay> _transitionOverlays = [];
+    private readonly Dictionary<IntPtr, ScratchpadDimOverlayWindow> _scratchpadDimOverlays = [];
     private readonly Dictionary<IntPtr, int> _pendingTransitionDirection = [];
     private DispatcherTimer _sessionSaveTimer = null!;
     private WorkspaceOverviewWindow? _overviewWindow;
@@ -73,6 +74,7 @@ public partial class App : System.Windows.Application
 
         _engine.BeforeWorkspaceSwitch += OnBeforeWorkspaceSwitch;
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
+        _engine.ScratchpadOverlaysChanged += OnScratchpadOverlaysChanged;
         _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
         _config.ConfigChanged += cfg => Dispatcher.Invoke(() => { ApplyConfiguration(cfg); _settingsWindow?.RefreshRulesFromConfig(); });
@@ -236,6 +238,12 @@ public partial class App : System.Windows.Application
                 _transitionOverlays.Remove(stale);
                 _pendingTransitionDirection.Remove(stale);
             }
+            foreach (var stale in _scratchpadDimOverlays.Keys.Where(h => !activeHandles.Contains(h)).ToList())
+            {
+                _scratchpadDimOverlays[stale].Close();
+                _scratchpadDimOverlays.Remove(stale);
+            }
+            SyncScratchpadDimOverlays();
             SyncPersistentBars();
         });
     }
@@ -250,6 +258,7 @@ public partial class App : System.Windows.Application
         _engine.ApplyConfig(cfg);
         UpdateTrayAppearance();
         SyncPersistentBars();
+        SyncScratchpadDimOverlays();
         return RegisterConfiguredHotkeys(cfg);
     }
 
@@ -350,6 +359,9 @@ public partial class App : System.Windows.Application
             }
 
             // Fast zero-allocation active-pill highlight (avoids visual-tree rebuild during transition)
+            if (_engine.IsScratchpadOpenOnMonitor(monitor.Handle))
+                SyncScratchpadDimOverlays();
+
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
             {
                 bar.UpdateActiveWorkspace(activeWs);
@@ -442,6 +454,8 @@ public partial class App : System.Windows.Application
         RegisterSingle(cfg.Keybinds.Overview, "overview", ToggleOverview, warnings);
         RegisterSingle(cfg.Keybinds.ToggleMode, "toggle mode", ToggleMode, warnings);
         RegisterSingle(cfg.Keybinds.RestoreAll, "restore all", () => _engine.RestoreAllWindows(), warnings);
+        RegisterSingle(cfg.Keybinds.ToggleScratchpad, "toggle scratchpad", ToggleScratchpad, warnings);
+        RegisterSingle(cfg.Keybinds.MoveToScratchpad, "send/remove scratchpad", ToggleActiveWindowScratchpad, warnings);
 
         return warnings;
     }
@@ -472,6 +486,96 @@ public partial class App : System.Windows.Application
     {
         _session.Save(_engine.ExportSessionState());
         _trayIcon.ShowBalloonTip(1500, "Workspaces", "Current workspace session saved.", Forms.ToolTipIcon.Info);
+    }
+
+    private void OnScratchpadOverlaysChanged()
+    {
+        if (Dispatcher.CheckAccess())
+            SyncScratchpadDimOverlays();
+        else
+            Dispatcher.Invoke(SyncScratchpadDimOverlays);
+    }
+
+    private void SyncScratchpadDimOverlays()
+    {
+        _monitors.Refresh();
+        var spCfg = _config.Current.Scratchpad;
+        var openMonitors = _engine.GetOpenScratchpadMonitors();
+        var theme = CurrentTheme;
+
+        if (!spCfg.Enabled || openMonitors.Count == 0)
+        {
+            foreach (var dim in _scratchpadDimOverlays.Values)
+                dim.HideDim();
+            return;
+        }
+
+        foreach (var mon in _monitors.Monitors)
+        {
+            bool isOpenHere = openMonitors.Contains(mon.Handle);
+            bool shouldDim = isOpenHere
+                ? (spCfg.DimActiveMonitor && spCfg.ActiveMonitorDimOpacity > 0)
+                : (spCfg.DimOtherMonitors && spCfg.OtherMonitorsDimOpacity > 0);
+
+            if (shouldDim)
+            {
+                if (!_scratchpadDimOverlays.TryGetValue(mon.Handle, out var dim))
+                {
+                    dim = new ScratchpadDimOverlayWindow();
+                    _scratchpadDimOverlays[mon.Handle] = dim;
+                }
+
+                int dimPct = isOpenHere ? spCfg.ActiveMonitorDimOpacity : spCfg.OtherMonitorsDimOpacity;
+                dim.ShowDim(mon, theme, dimPct);
+            }
+            else if (_scratchpadDimOverlays.TryGetValue(mon.Handle, out var existing))
+            {
+                existing.HideDim();
+            }
+
+            if (isOpenHere)
+                _engine.RaiseOpenScratchpadWindows(mon.Handle);
+
+            if (_barsByMonitor.TryGetValue(mon.Handle, out var bar))
+                bar.BringToTopNoActivate();
+            if (_osdByMonitor.TryGetValue(mon.Handle, out var osd))
+                osd.BringToTopNoActivate();
+        }
+    }
+
+    private void ToggleScratchpad()
+    {
+        var result = _engine.ToggleScratchpadOnActiveMonitor();
+        if (result is null)
+            return;
+
+        if (result.Value.Disabled)
+        {
+            _trayIcon.ShowBalloonTip(1600, "Workspaces Scratchpad", "Scratchpad is disabled for this monitor.", Forms.ToolTipIcon.Info);
+            return;
+        }
+
+        if (!result.Value.IsOpen && result.Value.WindowCount == 0)
+        {
+            _trayIcon.ShowBalloonTip(
+                1800,
+                "Workspaces Scratchpad",
+                $"Scratchpad is empty. Press {_config.Current.Keybinds.MoveToScratchpad} to send an app here.",
+                Forms.ToolTipIcon.Info);
+        }
+    }
+
+    private void ToggleActiveWindowScratchpad()
+    {
+        var result = _engine.ToggleActiveWindowScratchpad();
+        if (result is null)
+            return;
+
+        string title = string.IsNullOrWhiteSpace(result.Value.Title) ? "Window" : result.Value.Title;
+        string msg = result.Value.AddedToScratchpad
+            ? $"Sent '{title}' to Scratchpad ({result.Value.Count} stored). Press {_config.Current.Keybinds.ToggleScratchpad} to summon."
+            : $"Removed '{title}' from Scratchpad.";
+        _trayIcon.ShowBalloonTip(1800, "Workspaces Scratchpad", msg, Forms.ToolTipIcon.Info);
     }
 
     private void TogglePin()
@@ -621,6 +725,8 @@ public partial class App : System.Windows.Application
         _trayMenu.Items.Add(new Forms.ToolStripSeparator());
 
         _trayMenu.Items.Add("Workspace Overview", null, (_, _) => ToggleOverview());
+        _trayMenu.Items.Add("Toggle Scratchpad", null, (_, _) => ToggleScratchpad());
+        _trayMenu.Items.Add("Send / Remove Active App (Scratchpad)", null, (_, _) => ToggleActiveWindowScratchpad());
         _trayMenu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
         _trayMenu.Items.Add("Pin Active App to This Workspace", null, (_, _) => BindActiveAppToCurrentWorkspace());
         _trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
@@ -669,6 +775,8 @@ public partial class App : System.Windows.Application
         _sessionSaveTimer?.Stop();
         foreach (var overlay in _transitionOverlays.Values)
             overlay.Close();
+        foreach (var dim in _scratchpadDimOverlays.Values)
+            dim.Close();
         _overviewWindow?.Close();
         _settingsWindow?.Close();
         if (_trayIcon is not null)

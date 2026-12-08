@@ -26,6 +26,7 @@ public sealed class AppConfig
     public List<string> DisabledMonitors { get; set; } = [];
     public KeybindConfig Keybinds { get; set; } = new();
     public WindowRulesConfig Rules { get; set; } = new();
+    public ScratchpadConfig Scratchpad { get; set; } = new();
     public UpdateConfig Updates { get; set; } = new();
 
 
@@ -73,7 +74,9 @@ public sealed class AppConfig
             TogglePin = Keybinds.TogglePin,
             Overview = Keybinds.Overview,
             ToggleMode = Keybinds.ToggleMode,
-            RestoreAll = Keybinds.RestoreAll
+            RestoreAll = Keybinds.RestoreAll,
+            ToggleScratchpad = Keybinds.ToggleScratchpad,
+            MoveToScratchpad = Keybinds.MoveToScratchpad
         },
         Rules = new WindowRulesConfig
         {
@@ -88,6 +91,17 @@ public sealed class AppConfig
                     SwitchToWorkspace = r.SwitchToWorkspace
                 })
                 .ToList()
+        },
+        Scratchpad = new ScratchpadConfig
+        {
+            Enabled = Scratchpad.Enabled,
+            Mode = Scratchpad.Mode,
+            WindowOpacity = Scratchpad.WindowOpacity,
+            DimActiveMonitor = Scratchpad.DimActiveMonitor,
+            ActiveMonitorDimOpacity = Scratchpad.ActiveMonitorDimOpacity,
+            DimOtherMonitors = Scratchpad.DimOtherMonitors,
+            OtherMonitorsDimOpacity = Scratchpad.OtherMonitorsDimOpacity,
+            DisabledMonitors = [.. Scratchpad.DisabledMonitors]
         },
         Updates = new UpdateConfig
         {
@@ -108,6 +122,11 @@ public sealed class AppConfig
         DisabledMonitors ??= [];
         Keybinds ??= new KeybindConfig();
         Rules ??= new WindowRulesConfig();
+        Scratchpad ??= new ScratchpadConfig();
+        Scratchpad.WindowOpacity = Math.Clamp(Scratchpad.WindowOpacity, 40, 100);
+        Scratchpad.ActiveMonitorDimOpacity = Math.Clamp(Scratchpad.ActiveMonitorDimOpacity, 0, 90);
+        Scratchpad.OtherMonitorsDimOpacity = Math.Clamp(Scratchpad.OtherMonitorsDimOpacity, 10, 95);
+        Scratchpad.DisabledMonitors ??= [];
         Updates ??= new UpdateConfig();
         if (string.IsNullOrWhiteSpace(Updates.Repository)) Updates.Repository = "ZeyoYT/Win-Workspaces";
 
@@ -124,6 +143,8 @@ public sealed class AppConfig
         if (string.IsNullOrWhiteSpace(Keybinds.Overview)) Keybinds.Overview = "Alt+O";
         if (string.IsNullOrWhiteSpace(Keybinds.ToggleMode)) Keybinds.ToggleMode = "Ctrl+Alt+M";
         if (string.IsNullOrWhiteSpace(Keybinds.RestoreAll)) Keybinds.RestoreAll = "Ctrl+Alt+R";
+        if (string.IsNullOrWhiteSpace(Keybinds.ToggleScratchpad)) Keybinds.ToggleScratchpad = "Alt+S";
+        if (string.IsNullOrWhiteSpace(Keybinds.MoveToScratchpad)) Keybinds.MoveToScratchpad = "Alt+Shift+S";
 
         Rules.IgnoredProcesses ??= [];
         Rules.PinnedProcesses ??= [];
@@ -170,6 +191,8 @@ public sealed class KeybindConfig
     public string Overview { get; set; } = "Alt+O";
     public string ToggleMode { get; set; } = "Ctrl+Alt+M";
     public string RestoreAll { get; set; } = "Ctrl+Alt+R";
+    public string ToggleScratchpad { get; set; } = "Alt+S";
+    public string MoveToScratchpad { get; set; } = "Alt+Shift+S";
 }
 
 public sealed class CustomThemeConfig
@@ -200,4 +223,16 @@ public sealed class UpdateConfig
     public bool CheckOnStartup { get; set; } = true;
     public bool IncludePrereleases { get; set; } = false;
     public string Repository { get; set; } = "ZeyoYT/Win-Workspaces";
+}
+
+public sealed class ScratchpadConfig
+{
+    public bool Enabled { get; set; } = true;
+    public ScratchpadMode Mode { get; set; } = ScratchpadMode.Independent;
+    public int WindowOpacity { get; set; } = 95;
+    public bool DimActiveMonitor { get; set; } = true;
+    public int ActiveMonitorDimOpacity { get; set; } = 35;
+    public bool DimOtherMonitors { get; set; } = false;
+    public int OtherMonitorsDimOpacity { get; set; } = 55;
+    public List<string> DisabledMonitors { get; set; } = [];
 }

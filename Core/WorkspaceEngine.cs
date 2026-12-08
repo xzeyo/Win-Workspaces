@@ -19,6 +19,15 @@ public sealed class WorkspaceEngine
     private IntPtr _lastKnownForegroundWindow;
     private int _internalOpDepth;
 
+    // Scratchpad state (completely separate from workspaces 1..N)
+    private readonly Dictionary<IntPtr, IntPtr> _scratchpadWindows = []; // hwnd -> last owner monitor
+    private readonly Dictionary<IntPtr, bool> _scratchpadOpenByMonitor = [];
+    private readonly Dictionary<IntPtr, long> _scratchpadOriginalExStyle = [];
+    private readonly Dictionary<IntPtr, IntPtr> _lastFocusedScratchpadByMonitor = [];
+    private IntPtr _globalScratchpadMonitor;
+    private HashSet<string> _disabledScratchpadMonitors = new(StringComparer.OrdinalIgnoreCase);
+    private ScratchpadConfig _scratchpadConfig = new();
+
     private HashSet<string> _ignoredProcesses = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _pinnedProcesses = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _disabledMonitors = new(StringComparer.OrdinalIgnoreCase);
@@ -30,6 +39,7 @@ public sealed class WorkspaceEngine
 
     public event Action<MonitorState, int, int>? BeforeWorkspaceSwitch;
     public event Action<MonitorState, int, int, WorkspaceMode>? WorkspaceSwitched;
+    public event Action? ScratchpadOverlaysChanged;
 
     public WorkspaceEngine(MonitorManager monitors, WindowTracker tracker, HiddenWindowJournal? journal = null)
     {
@@ -71,6 +81,22 @@ public sealed class WorkspaceEngine
 
         _disabledMonitors = new HashSet<string>(
             config.DisabledMonitors.Where(s => !string.IsNullOrWhiteSpace(s)),
+            StringComparer.OrdinalIgnoreCase);
+
+        bool wasGlobalScratchpad = _scratchpadConfig.Mode == ScratchpadMode.Global;
+        _scratchpadConfig = new ScratchpadConfig
+        {
+            Enabled = config.Scratchpad.Enabled,
+            Mode = config.Scratchpad.Mode,
+            WindowOpacity = config.Scratchpad.WindowOpacity,
+            DimActiveMonitor = config.Scratchpad.DimActiveMonitor,
+            ActiveMonitorDimOpacity = config.Scratchpad.ActiveMonitorDimOpacity,
+            DimOtherMonitors = config.Scratchpad.DimOtherMonitors,
+            OtherMonitorsDimOpacity = config.Scratchpad.OtherMonitorsDimOpacity,
+            DisabledMonitors = [.. config.Scratchpad.DisabledMonitors]
+        };
+        _disabledScratchpadMonitors = new HashSet<string>(
+            config.Scratchpad.DisabledMonitors.Where(s => !string.IsNullOrWhiteSpace(s)),
             StringComparer.OrdinalIgnoreCase);
 
         var previousRules = _workspaceAppRules;
@@ -143,6 +169,7 @@ public sealed class WorkspaceEngine
 
         ApplyChangedWorkspaceAppRules(previousRules);
 
+        SyncScratchpadAfterConfig(wasGlobalScratchpad);
         SetMode(config.Mode, notify: false);
         SyncHiddenJournal();
     }
@@ -272,7 +299,48 @@ public sealed class WorkspaceEngine
 
         foreach (var staleMon in _activeWorkspacePerMonitor.Keys.Where(h => !validMonitors.Contains(h)).ToList())
             _activeWorkspacePerMonitor.Remove(staleMon);
+
+        // Rescue scratchpad windows from disconnected monitors onto the primary monitor
+        bool scratchpadChanged = false;
+        if (_globalScratchpadMonitor != IntPtr.Zero && !validMonitors.Contains(_globalScratchpadMonitor))
+        {
+            _globalScratchpadMonitor = IntPtr.Zero;
+            scratchpadChanged = true;
+        }
+        foreach (var staleSpMon in _scratchpadOpenByMonitor.Keys.Where(h => !validMonitors.Contains(h)).ToList())
+        {
+            _scratchpadOpenByMonitor.Remove(staleSpMon);
+            scratchpadChanged = true;
+        }
+        foreach (var (hwnd, ownerMon) in _scratchpadWindows.ToList())
+        {
+            if (!NativeMethods.IsWindow(hwnd))
+            {
+                CleanupScratchpadTracking(hwnd);
+                continue;
+            }
+
+            if (!validMonitors.Contains(ownerMon))
+            {
+                _scratchpadWindows[hwnd] = primary.Handle;
+                MoveWindowIntoMonitorWorkArea(hwnd, primary);
+
+                if (!_scratchpadConfig.Enabled || IsScratchpadMonitorDisabled(primary.Handle))
+                {
+                    ReleaseWindowFromScratchpadToWorkspace(hwnd, primary.Handle);
+                }
+                else if (!IsScratchpadOpenForWindow(hwnd, primary.Handle))
+                {
+                    SetWindowTopmostInternal(hwnd, topmost: false);
+                    ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+                }
+                scratchpadChanged = true;
+            }
+        }
+
         SyncHiddenJournal();
+        if (scratchpadChanged)
+            ScratchpadOverlaysChanged?.Invoke();
     }
 
     public void SetMode(WorkspaceMode newMode, bool notify = true)
@@ -986,7 +1054,24 @@ public sealed class WorkspaceEngine
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
         }
         _hiddenWindows.Clear();
+
+        foreach (var hwnd in _scratchpadWindows.Keys.ToList())
+        {
+            if (NativeMethods.IsWindow(hwnd))
+            {
+                RestoreScratchpadWindowAppearance(hwnd);
+                SetWindowTopmostInternal(hwnd, topmost: false);
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+            }
+        }
+        _scratchpadWindows.Clear();
+        _scratchpadOriginalExStyle.Clear();
+        _scratchpadOpenByMonitor.Clear();
+        _lastFocusedScratchpadByMonitor.Clear();
+        _globalScratchpadMonitor = IntPtr.Zero;
+
         _journal.Clear();
+        ScratchpadOverlaysChanged?.Invoke();
     }
 
     private bool SwitchMonitorWorkspace(MonitorState monState, int targetWorkspace, bool restoreFocus)
@@ -1090,8 +1175,8 @@ public sealed class WorkspaceEngine
             if (hwnd == excludeHwnd || IsMonitorDisabled(mon))
                 continue;
 
-            // Never clobber a hidden window that just unhid externally before event routing finished
-            if (_hiddenWindows.Contains(hwnd))
+            // Never clobber a hidden window or pull a scratchpad window into regular workspaces 1..N
+            if (_hiddenWindows.Contains(hwnd) || _scratchpadWindows.ContainsKey(hwnd))
                 continue;
 
             _activeWorkspacePerMonitor.TryAdd(mon, 1);
@@ -1117,7 +1202,17 @@ public sealed class WorkspaceEngine
             _manualPinnedWindows.Remove(hwnd);
         }
 
-        if (hiddenChanged)
+        bool scratchpadPruned = false;
+        foreach (var hwnd in _scratchpadWindows.Keys.Where(h => !NativeMethods.IsWindow(h)).ToList())
+        {
+            CleanupScratchpadTracking(hwnd);
+            scratchpadPruned = true;
+        }
+
+        if (scratchpadPruned)
+            CloseEmptyOpenScratchpads();
+
+        if (hiddenChanged || scratchpadPruned)
             SyncHiddenJournal();
     }
 
@@ -1131,6 +1226,504 @@ public sealed class WorkspaceEngine
     ///    assigned monitor & workspace (switching there automatically or sending silently per rule).
     /// Returns: (Handled, NeedsDelayedRetry)
     /// </summary>
+
+    // =========================================================================
+    // SCRATCHPAD (Mini Virtual Desktop Overlay — Isolated from Workspaces 1..N)
+    // =========================================================================
+
+    public bool IsScratchpadMonitorDisabled(IntPtr monitorHandle)
+    {
+        if (_disabledScratchpadMonitors.Count == 0)
+            return false;
+
+        var mon = _monitors.GetMonitorByHandle(monitorHandle);
+        return mon is not null && _disabledScratchpadMonitors.Contains(mon.DeviceName);
+    }
+
+    public bool IsScratchpadOpenOnMonitor(IntPtr monitorHandle)
+    {
+        if (!_scratchpadConfig.Enabled || IsScratchpadMonitorDisabled(monitorHandle))
+            return false;
+
+        return _scratchpadConfig.Mode == ScratchpadMode.Global
+            ? _globalScratchpadMonitor == monitorHandle
+            : _scratchpadOpenByMonitor.TryGetValue(monitorHandle, out bool open) && open;
+    }
+
+    public HashSet<IntPtr> GetOpenScratchpadMonitors()
+    {
+        var open = new HashSet<IntPtr>();
+        if (!_scratchpadConfig.Enabled)
+            return open;
+
+        if (_scratchpadConfig.Mode == ScratchpadMode.Global)
+        {
+            if (_globalScratchpadMonitor != IntPtr.Zero && !IsScratchpadMonitorDisabled(_globalScratchpadMonitor))
+                open.Add(_globalScratchpadMonitor);
+        }
+        else
+        {
+            foreach (var (mon, isOpen) in _scratchpadOpenByMonitor)
+            {
+                if (isOpen && !IsScratchpadMonitorDisabled(mon))
+                    open.Add(mon);
+            }
+        }
+        return open;
+    }
+
+    public int GetScratchpadWindowCount(IntPtr monitorHandle)
+    {
+        PruneClosedWindows();
+        return _scratchpadConfig.Mode == ScratchpadMode.Global
+            ? _scratchpadWindows.Count
+            : _scratchpadWindows.Count(kv => kv.Value == monitorHandle);
+    }
+
+    public (bool IsOpen, int WindowCount, bool Disabled)? ToggleScratchpadOnActiveMonitor()
+    {
+        if (!_scratchpadConfig.Enabled)
+            return (false, 0, true);
+
+        SyncMonitors();
+        PruneClosedWindows();
+
+        IntPtr activeMon = _monitors.GetActiveMonitor(TargetMode);
+        if (IsScratchpadMonitorDisabled(activeMon))
+            return (false, 0, true);
+
+        if (IsScratchpadOpenOnMonitor(activeMon))
+        {
+            CloseScratchpadOnMonitor(activeMon);
+            return (false, GetScratchpadWindowCount(activeMon), false);
+        }
+
+        int count = GetScratchpadWindowCount(activeMon);
+        if (count == 0)
+            return (false, 0, false);
+
+        OpenScratchpadOnMonitor(activeMon);
+        return (true, count, false);
+    }
+
+    public (bool AddedToScratchpad, string Title, int Count)? ToggleActiveWindowScratchpad()
+    {
+        if (!_scratchpadConfig.Enabled)
+            return null;
+
+        SyncMonitors();
+        PruneClosedWindows();
+
+        IntPtr hwnd = NativeMethods.GetForegroundWindow();
+        if (hwnd == IntPtr.Zero || (!_scratchpadWindows.ContainsKey(hwnd) && !_tracker.IsManageable(hwnd, _ignoredProcesses)))
+        {
+            if (_lastKnownForegroundWindow != IntPtr.Zero
+                && NativeMethods.IsWindow(_lastKnownForegroundWindow)
+                && (_scratchpadWindows.ContainsKey(_lastKnownForegroundWindow) || _tracker.IsManageable(_lastKnownForegroundWindow, _ignoredProcesses)))
+            {
+                hwnd = _lastKnownForegroundWindow;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        string title = WindowTracker.GetWindowTitle(hwnd);
+
+        // If already in scratchpad -> pull back out into the current workspace
+        if (_scratchpadWindows.TryGetValue(hwnd, out var ownerMon))
+        {
+            IntPtr mon = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (mon == IntPtr.Zero) mon = ownerMon;
+
+            ReleaseWindowFromScratchpadToWorkspace(hwnd, mon);
+            CloseEmptyOpenScratchpads();
+            SyncHiddenJournal();
+            ScratchpadOverlaysChanged?.Invoke();
+            return (false, title, GetScratchpadWindowCount(mon));
+        }
+
+        // Otherwise -> stash into scratchpad on this window's monitor (or active monitor)
+        IntPtr targetMon = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        if (targetMon == IntPtr.Zero)
+            targetMon = _monitors.GetActiveMonitor(TargetMode);
+
+        if (IsScratchpadMonitorDisabled(targetMon))
+            return null;
+
+        // Remove from regular workspaces & pinning
+        _windowMap.Remove(hwnd);
+        _hiddenWindows.Remove(hwnd);
+        _manualPinnedWindows.Remove(hwnd);
+        foreach (var key in _lastFocusedPerWorkspace.Where(kv => kv.Value == hwnd).Select(kv => kv.Key).ToList())
+            _lastFocusedPerWorkspace.Remove(key);
+
+        if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+            _lastKnownRects[hwnd] = rect;
+
+        CacheWindowIdentity(hwnd);
+        _scratchpadWindows[hwnd] = targetMon;
+        _lastFocusedScratchpadByMonitor[targetMon] = hwnd;
+
+        bool isOpenNow = IsScratchpadOpenOnMonitor(targetMon);
+        if (isOpenNow)
+        {
+            ApplyScratchpadWindowOpacity(hwnd);
+            SetWindowTopmostInternal(hwnd, topmost: true);
+            ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
+            SetForegroundInternal(hwnd);
+            ScratchpadOverlaysChanged?.Invoke();
+        }
+        else
+        {
+            SetWindowTopmostInternal(hwnd, topmost: false);
+            ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+            RestoreFocusForWorkspace(targetMon, GetActiveWorkspace(targetMon));
+        }
+
+        SyncHiddenJournal();
+        return (true, title, GetScratchpadWindowCount(targetMon));
+    }
+
+    public void RaiseOpenScratchpadWindows(IntPtr monitorHandle)
+    {
+        if (!IsScratchpadOpenOnMonitor(monitorHandle))
+            return;
+
+        foreach (var hwnd in GetScratchpadWindowsForMonitor(monitorHandle))
+        {
+            if (NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd))
+                SetWindowTopmostInternal(hwnd, topmost: true);
+        }
+    }
+
+    private void OpenScratchpadOnMonitor(IntPtr targetMonHandle, IntPtr preferredFocusHwnd = default)
+    {
+        var targetMon = _monitors.GetMonitorByHandle(targetMonHandle);
+        if (targetMon is null || IsScratchpadMonitorDisabled(targetMonHandle))
+            return;
+
+        List<IntPtr> windows;
+        if (_scratchpadConfig.Mode == ScratchpadMode.Global)
+        {
+            // Global mode: summon shared scratchpad ONLY on the active monitor.
+            // Relocate windows proportionally if they were last on another monitor.
+            windows = _scratchpadWindows.Keys.Where(NativeMethods.IsWindow).ToList();
+            foreach (var hwnd in windows)
+            {
+                IntPtr prevMonHandle = _scratchpadWindows[hwnd];
+                if (prevMonHandle != targetMonHandle)
+                {
+                    var prevMon = _monitors.GetMonitorByHandle(prevMonHandle);
+                    RelocateScratchpadWindowProportionally(hwnd, prevMon, targetMon);
+                    _scratchpadWindows[hwnd] = targetMonHandle;
+                }
+            }
+            _globalScratchpadMonitor = targetMonHandle;
+        }
+        else
+        {
+            windows = _scratchpadWindows
+                .Where(kv => kv.Value == targetMonHandle && NativeMethods.IsWindow(kv.Key))
+                .Select(kv => kv.Key)
+                .ToList();
+            _scratchpadOpenByMonitor[targetMonHandle] = true;
+        }
+
+        if (windows.Count == 0)
+        {
+            if (_scratchpadConfig.Mode == ScratchpadMode.Global)
+                _globalScratchpadMonitor = IntPtr.Zero;
+            else
+                _scratchpadOpenByMonitor[targetMonHandle] = false;
+            return;
+        }
+
+        // Notify App first so dim overlays appear UNDERNEATH the topmost scratchpad windows
+        ScratchpadOverlaysChanged?.Invoke();
+
+        foreach (var hwnd in windows)
+        {
+            ApplyScratchpadWindowOpacity(hwnd);
+            ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
+            if (NativeMethods.IsIconic(hwnd))
+                ShowWindowInternal(hwnd, NativeMethods.SW_RESTORE);
+            SetWindowTopmostInternal(hwnd, topmost: true);
+        }
+
+        IntPtr toFocus = preferredFocusHwnd != IntPtr.Zero && windows.Contains(preferredFocusHwnd)
+            ? preferredFocusHwnd
+            : (_lastFocusedScratchpadByMonitor.TryGetValue(targetMonHandle, out var last) && windows.Contains(last)
+                ? last
+                : windows[0]);
+
+        if (toFocus != IntPtr.Zero && NativeMethods.IsWindow(toFocus))
+            SetForegroundInternal(toFocus);
+
+        SyncHiddenJournal();
+    }
+
+    private void CloseScratchpadOnMonitor(IntPtr monitorHandle)
+    {
+        var fg = NativeMethods.GetForegroundWindow();
+        var windows = GetScratchpadWindowsForMonitor(monitorHandle);
+
+        if (fg != IntPtr.Zero && windows.Contains(fg))
+            _lastFocusedScratchpadByMonitor[monitorHandle] = fg;
+
+        if (_scratchpadConfig.Mode == ScratchpadMode.Global)
+            _globalScratchpadMonitor = IntPtr.Zero;
+        else
+            _scratchpadOpenByMonitor[monitorHandle] = false;
+
+        foreach (var hwnd in windows)
+        {
+            if (!NativeMethods.IsWindow(hwnd))
+                continue;
+
+            if (NativeMethods.IsWindowVisible(hwnd)
+                && NativeMethods.GetWindowRect(hwnd, out var rect)
+                && rect.Width > 0 && rect.Height > 0)
+            {
+                _lastKnownRects[hwnd] = rect;
+            }
+
+            CacheWindowIdentity(hwnd);
+            SetWindowTopmostInternal(hwnd, topmost: false);
+            ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+        }
+
+        ScratchpadOverlaysChanged?.Invoke();
+        SyncHiddenJournal();
+        RestoreFocusForWorkspace(monitorHandle, GetActiveWorkspace(monitorHandle));
+    }
+
+    private void SyncScratchpadAfterConfig(bool wasGlobalMode)
+    {
+        if (!_scratchpadConfig.Enabled)
+        {
+            foreach (var (hwnd, ownerMon) in _scratchpadWindows.ToList())
+                ReleaseWindowFromScratchpadToWorkspace(hwnd, ownerMon);
+
+            _scratchpadOpenByMonitor.Clear();
+            _globalScratchpadMonitor = IntPtr.Zero;
+            ScratchpadOverlaysChanged?.Invoke();
+            return;
+        }
+
+        foreach (var (hwnd, ownerMon) in _scratchpadWindows.ToList())
+        {
+            if (!NativeMethods.IsWindow(hwnd))
+            {
+                CleanupScratchpadTracking(hwnd);
+                continue;
+            }
+
+            if (_scratchpadConfig.Mode == ScratchpadMode.Independent && IsScratchpadMonitorDisabled(ownerMon))
+            {
+                ReleaseWindowFromScratchpadToWorkspace(hwnd, ownerMon);
+                _scratchpadOpenByMonitor.Remove(ownerMon);
+            }
+        }
+
+        bool isNowGlobal = _scratchpadConfig.Mode == ScratchpadMode.Global;
+        if (wasGlobalMode != isNowGlobal)
+        {
+            foreach (var mon in GetOpenScratchpadMonitors().ToList())
+                CloseScratchpadOnMonitor(mon);
+            _globalScratchpadMonitor = IntPtr.Zero;
+            _scratchpadOpenByMonitor.Clear();
+        }
+        else
+        {
+            foreach (var mon in GetOpenScratchpadMonitors())
+            {
+                foreach (var hwnd in GetScratchpadWindowsForMonitor(mon))
+                {
+                    if (NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd))
+                        ApplyScratchpadWindowOpacity(hwnd);
+                }
+            }
+        }
+
+        ScratchpadOverlaysChanged?.Invoke();
+    }
+
+    private void ReleaseWindowFromScratchpadToWorkspace(IntPtr hwnd, IntPtr targetMon)
+    {
+        if (NativeMethods.IsWindow(hwnd))
+        {
+            RestoreScratchpadWindowAppearance(hwnd);
+            SetWindowTopmostInternal(hwnd, topmost: false);
+            ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
+
+            if (!IsMonitorDisabled(targetMon))
+            {
+                _activeWorkspacePerMonitor.TryAdd(targetMon, 1);
+                int ws = _activeWorkspacePerMonitor[targetMon];
+                _windowMap[hwnd] = (targetMon, ws);
+                _lastFocusedPerWorkspace[(targetMon, ws)] = hwnd;
+            }
+
+            SetForegroundInternal(hwnd);
+        }
+
+        CleanupScratchpadTracking(hwnd);
+    }
+
+    private void CloseEmptyOpenScratchpads()
+    {
+        bool changed = false;
+        if (_scratchpadConfig.Mode == ScratchpadMode.Global)
+        {
+            if (_globalScratchpadMonitor != IntPtr.Zero && _scratchpadWindows.Count == 0)
+            {
+                _globalScratchpadMonitor = IntPtr.Zero;
+                changed = true;
+            }
+        }
+        else
+        {
+            foreach (var mon in _scratchpadOpenByMonitor.Where(kv => kv.Value).Select(kv => kv.Key).ToList())
+            {
+                if (!_scratchpadWindows.Values.Contains(mon))
+                {
+                    _scratchpadOpenByMonitor[mon] = false;
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+            ScratchpadOverlaysChanged?.Invoke();
+    }
+
+    private bool IsScratchpadOpenForWindow(IntPtr hwnd, IntPtr ownerMon) =>
+        _scratchpadConfig.Mode == ScratchpadMode.Global
+            ? _globalScratchpadMonitor != IntPtr.Zero
+            : IsScratchpadOpenOnMonitor(ownerMon);
+
+    private List<IntPtr> GetScratchpadWindowsForMonitor(IntPtr monitorHandle) =>
+        _scratchpadConfig.Mode == ScratchpadMode.Global
+            ? _scratchpadWindows.Keys.Where(NativeMethods.IsWindow).ToList()
+            : _scratchpadWindows.Where(kv => kv.Value == monitorHandle && NativeMethods.IsWindow(kv.Key)).Select(kv => kv.Key).ToList();
+
+    private void CleanupScratchpadTracking(IntPtr hwnd)
+    {
+        _scratchpadWindows.Remove(hwnd);
+        _scratchpadOriginalExStyle.Remove(hwnd);
+        foreach (var key in _lastFocusedScratchpadByMonitor.Where(kv => kv.Value == hwnd).Select(kv => kv.Key).ToList())
+            _lastFocusedScratchpadByMonitor.Remove(key);
+    }
+
+    private void ApplyScratchpadWindowOpacity(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd))
+            return;
+
+        int pct = Math.Clamp(_scratchpadConfig.WindowOpacity, 40, 100);
+        if (pct >= 100)
+        {
+            RestoreScratchpadWindowAppearance(hwnd);
+            return;
+        }
+
+        try
+        {
+            long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+            if (!_scratchpadOriginalExStyle.ContainsKey(hwnd))
+            {
+                // Skip windows that already use WS_EX_LAYERED so we don't break per-pixel alpha rendering
+                if ((exStyle & NativeMethods.WS_EX_LAYERED) != 0)
+                    return;
+
+                _scratchpadOriginalExStyle[hwnd] = exStyle;
+                NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)(exStyle | NativeMethods.WS_EX_LAYERED));
+            }
+
+            byte alpha = (byte)Math.Clamp((int)Math.Round(pct * 2.55), 80, 255);
+            NativeMethods.SetLayeredWindowAttributes(hwnd, 0, alpha, NativeMethods.LWA_ALPHA);
+        }
+        catch { }
+    }
+
+    private void RestoreScratchpadWindowAppearance(IntPtr hwnd)
+    {
+        if (!_scratchpadOriginalExStyle.Remove(hwnd, out long originalExStyle))
+            return;
+
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd))
+            return;
+
+        try
+        {
+            NativeMethods.SetLayeredWindowAttributes(hwnd, 0, 255, NativeMethods.LWA_ALPHA);
+            long current = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+            long restored = (originalExStyle & NativeMethods.WS_EX_LAYERED) != 0
+                ? current
+                : (current & ~NativeMethods.WS_EX_LAYERED);
+            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, (IntPtr)restored);
+        }
+        catch { }
+    }
+
+    private void SetWindowTopmostInternal(IntPtr hwnd, bool topmost)
+    {
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd))
+            return;
+
+        MarkInternalWindowOp(hwnd);
+        NativeMethods.SetWindowPos(
+            hwnd,
+            topmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+    }
+
+    private void RelocateScratchpadWindowProportionally(IntPtr hwnd, MonitorState? sourceMon, MonitorState targetMon)
+    {
+        if (!NativeMethods.GetWindowRect(hwnd, out var rect) || rect.Width <= 0 || rect.Height <= 0)
+        {
+            if (!_lastKnownRects.TryGetValue(hwnd, out rect))
+            {
+                MoveWindowIntoMonitorWorkArea(hwnd, targetMon);
+                return;
+            }
+        }
+
+        bool wasMaximized = NativeMethods.IsZoomed(hwnd);
+        if (wasMaximized)
+            ShowWindowInternal(hwnd, NativeMethods.SW_RESTORE);
+
+        int newW = Math.Clamp(rect.Width, 260, Math.Max(260, targetMon.WorkArea.Width - 24));
+        int newH = Math.Clamp(rect.Height, 180, Math.Max(180, targetMon.WorkArea.Height - 24));
+
+        int newX;
+        int newY;
+        if (sourceMon is not null && sourceMon.WorkArea.Width > 0 && sourceMon.WorkArea.Height > 0)
+        {
+            double relX = (rect.Left - sourceMon.WorkArea.Left) / (double)sourceMon.WorkArea.Width;
+            double relY = (rect.Top - sourceMon.WorkArea.Top) / (double)sourceMon.WorkArea.Height;
+            newX = targetMon.WorkArea.Left + (int)Math.Round(relX * targetMon.WorkArea.Width);
+            newY = targetMon.WorkArea.Top + (int)Math.Round(relY * targetMon.WorkArea.Height);
+        }
+        else
+        {
+            newX = targetMon.WorkArea.Left + (targetMon.WorkArea.Width - newW) / 2;
+            newY = targetMon.WorkArea.Top + (targetMon.WorkArea.Height - newH) / 2;
+        }
+
+        newX = Math.Clamp(newX, targetMon.WorkArea.Left, Math.Max(targetMon.WorkArea.Left, targetMon.WorkArea.Right - newW));
+        newY = Math.Clamp(newY, targetMon.WorkArea.Top, Math.Max(targetMon.WorkArea.Top, targetMon.WorkArea.Bottom - newH));
+
+        MarkInternalWindowOp(hwnd);
+        NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, newX, newY, newW, newH, NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+
+        if (wasMaximized)
+            ShowWindowInternal(hwnd, NativeMethods.SW_MAXIMIZE);
+    }
+
     public (bool Handled, bool NeedsDelayedRetry) HandleExternalWindowEvent(IntPtr hwnd, uint eventType)
     {
         if (hwnd == IntPtr.Zero || _internalOpDepth > 0 || !NativeMethods.IsWindow(hwnd))
@@ -1143,6 +1736,28 @@ public sealed class WorkspaceEngine
         if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND && _tracker.IsManageable(hwnd, _ignoredProcesses))
         {
             _lastKnownForegroundWindow = hwnd;
+        }
+
+        // PATH 0: A window stashed in the Scratchpad woke up externally (e.g. clicked in Start Menu / tray)
+        if (_scratchpadWindows.TryGetValue(hwnd, out var spOwnerMon))
+        {
+            bool externallyActivated = NativeMethods.IsWindowVisible(hwnd) || NativeMethods.GetForegroundWindow() == hwnd;
+            if (externallyActivated && _scratchpadConfig.Enabled)
+            {
+                IntPtr targetMon = _scratchpadConfig.Mode == ScratchpadMode.Global
+                    ? _monitors.GetActiveMonitor(TargetMode)
+                    : spOwnerMon;
+
+                if (!IsScratchpadMonitorDisabled(targetMon))
+                {
+                    if (!IsScratchpadOpenOnMonitor(targetMon))
+                        OpenScratchpadOnMonitor(targetMon, preferredFocusHwnd: hwnd);
+                    else
+                        RaiseOpenScratchpadWindows(targetMon);
+                    return (true, false);
+                }
+            }
+            return (false, false);
         }
 
         // PATH A: An already-tracked hidden window was externally unhidden or focused (e.g. Start Menu re-launch of Spotify/Discord/Chrome)
@@ -1400,14 +2015,21 @@ public sealed class WorkspaceEngine
 
     private void SyncHiddenJournal(bool synchronous = false)
     {
-        if (_hiddenWindows.Count == 0)
+        var allHidden = new HashSet<IntPtr>(_hiddenWindows);
+        foreach (var (hwnd, _) in _scratchpadWindows)
+        {
+            if (NativeMethods.IsWindow(hwnd) && !NativeMethods.IsWindowVisible(hwnd))
+                allHidden.Add(hwnd);
+        }
+
+        if (allHidden.Count == 0)
         {
             _journal.WriteSnapshot([], synchronous);
             return;
         }
 
-        var entries = new List<JournaledWindowEntry>(_hiddenWindows.Count);
-        foreach (var hwnd in _hiddenWindows)
+        var entries = new List<JournaledWindowEntry>(allHidden.Count);
+        foreach (var hwnd in allHidden)
         {
             if (!NativeMethods.IsWindow(hwnd))
                 continue;

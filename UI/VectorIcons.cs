@@ -33,6 +33,7 @@ public static class VectorIcons
     public const string Download = "M 10 3 V 13 M 6 9.5 L 10 13.5 L 14 9.5 M 4 16.5 H 16";
     public const string Refresh = "M 16 10 A 6 6 0 1 1 14 5.3 M 16 3.5 V 7.5 H 12";
     public const string ExternalLink = "M 11 4 H 16 V 9 M 16 4 L 9 11 M 14 12 V 16 H 4 V 6 H 8";
+    public const string Scratchpad = "M 3 5 A 2 2 0 0 1 5 3 H 15 A 2 2 0 0 1 17 5 V 15 A 2 2 0 0 1 15 17 H 5 A 2 2 0 0 1 3 15 Z M 6 7 H 14 V 13 H 6 Z";
 
     public static WpfPath Create(string pathData, Brush stroke, double size = 15, double strokeThickness = 1.65)
     {

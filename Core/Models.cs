@@ -8,6 +8,12 @@ public enum WorkspaceMode
     Global
 }
 
+public enum ScratchpadMode
+{
+    Independent,
+    Global
+}
+
 public enum MonitorTargetMode
 {
     Cursor,

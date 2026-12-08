@@ -26,6 +26,7 @@ public sealed class SettingsWindow : Window
         new("Appearance", VectorIcons.Palette, "Appearance", "Curated color themes, overlay translucency, and the native Windows 11 backdrop"),
         new("Animations", VectorIcons.Sparkles, "Animations", "Visual workspace switch transitions and timing"),
         new("OsdBar", VectorIcons.Dock, "OSD & Bar", "Interactive switch indicator positioning and floating monitor bar"),
+        new("Scratchpad", VectorIcons.Scratchpad, "Scratchpad", "Floating mini virtual desktop for quick-access apps over any workspace"),
         new("Monitors", VectorIcons.Monitors, "Monitors", "Visual display topology and per-monitor workspace controls"),
         new("Keybinds", VectorIcons.Keyboard, "Keybinds", "Global keyboard shortcuts for switching, moving, and swapping"),
         new("Rules", VectorIcons.Pin, "App Rules", "Always-pinned and ignored applications"),
@@ -78,6 +79,7 @@ public sealed class SettingsWindow : Window
     private OsdPosition _selectedOsdPos;
     private OsdOrientation _selectedOsdOrient;
     private BarPosition _selectedBarPos;
+    private ScratchpadMode _selectedScratchpadMode;
 
     private ThemePalette _theme;
     private bool _backdropActive;
@@ -123,6 +125,7 @@ public sealed class SettingsWindow : Window
     private readonly Dictionary<OsdPosition, (Border Pill, TextBlock Label)> _osdPosButtons = [];
     private readonly Dictionary<OsdOrientation, (Border Pill, TextBlock Label)> _osdOrientPills = [];
     private readonly Dictionary<BarPosition, (Border Pill, TextBlock Label)> _barPosPills = [];
+    private readonly Dictionary<ScratchpadMode, (Border Pill, TextBlock Label)> _scratchpadModePills = [];
     private readonly Dictionary<string, (Border Box, TextBlock Title, TextBlock Sub)> _monitorDiagramBoxes = [];
     private readonly List<Border> _durationPresetPills = [];
     private readonly List<Border> _runningAppChips = [];
@@ -157,6 +160,23 @@ public sealed class SettingsWindow : Window
     private readonly ToggleButton _barHoverPreviewToggle;
 
     private readonly Dictionary<string, ToggleButton> _monitorToggles = [];
+    private readonly Dictionary<string, ToggleButton> _monitorScratchpadToggles = [];
+
+    // Scratchpad tab controls
+    private readonly ToggleButton _scratchpadEnabledToggle;
+    private readonly Slider _scratchpadWindowOpacitySlider;
+    private readonly TextBlock _scratchpadWindowOpacityBadgeText;
+    private readonly Border _scratchpadWindowOpacityBadge;
+    private readonly ToggleButton _scratchpadDimActiveToggle;
+    private readonly Slider _scratchpadActiveDimSlider;
+    private readonly TextBlock _scratchpadActiveDimBadgeText;
+    private readonly Border _scratchpadActiveDimBadge;
+    private readonly ToggleButton _scratchpadDimOthersToggle;
+    private readonly Slider _scratchpadOthersDimSlider;
+    private readonly TextBlock _scratchpadOthersDimBadgeText;
+    private readonly Border _scratchpadOthersDimBadge;
+    private readonly TextBox _toggleScratchpadBox;
+    private readonly TextBox _moveScratchpadBox;
 
     private readonly ComboBox _switchModCombo;
     private readonly ComboBox _moveModCombo;
@@ -247,6 +267,7 @@ public sealed class SettingsWindow : Window
         _selectedOsdPos = cfg.OsdPosition;
         _selectedOsdOrient = cfg.OsdOrientation;
         _selectedBarPos = cfg.PersistentBarPosition;
+        _selectedScratchpadMode = cfg.Scratchpad.Mode;
         _customBase = ParseHexColor(cfg.CustomTheme.Base, Color.FromRgb(16, 20, 28));
         _customCanvas = ParseHexColor(cfg.CustomTheme.Canvas, Color.FromRgb(11, 15, 22));
         _customText = ParseHexColor(cfg.CustomTheme.Text, Color.FromRgb(242, 245, 251));
@@ -411,6 +432,7 @@ public sealed class SettingsWindow : Window
         _barHoverPreviewToggle = CreateToggleSwitch(cfg.ShowBarHoverPreview);
 
         var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
+        var disabledSpSet = new HashSet<string>(cfg.Scratchpad.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
         foreach (var m in _monitors.Monitors)
         {
             string dev = m.DeviceName;
@@ -418,7 +440,102 @@ public sealed class SettingsWindow : Window
             tgl.Checked += (_, _) => UpdateMonitorDiagramVisuals();
             tgl.Unchecked += (_, _) => UpdateMonitorDiagramVisuals();
             _monitorToggles[dev] = tgl;
+
+            var spTgl = CreateToggleSwitch(!disabledSpSet.Contains(dev));
+            _monitorScratchpadToggles[dev] = spTgl;
         }
+
+        // Scratchpad controls
+        _scratchpadEnabledToggle = CreateToggleSwitch(cfg.Scratchpad.Enabled);
+
+        _scratchpadWindowOpacitySlider = new Slider
+        {
+            Minimum = 40,
+            Maximum = 100,
+            Value = cfg.Scratchpad.WindowOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _scratchpadWindowOpacityBadgeText = new TextBlock
+        {
+            Text = $"{cfg.Scratchpad.WindowOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _scratchpadWindowOpacityBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scratchpadWindowOpacityBadgeText
+        };
+        _scratchpadWindowOpacitySlider.ValueChanged += (_, e) =>
+            _scratchpadWindowOpacityBadgeText.Text = $"{(int)Math.Round(e.NewValue)} %";
+
+        _scratchpadDimActiveToggle = CreateToggleSwitch(cfg.Scratchpad.DimActiveMonitor);
+        _scratchpadActiveDimSlider = new Slider
+        {
+            Minimum = 0,
+            Maximum = 90,
+            Value = cfg.Scratchpad.ActiveMonitorDimOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _scratchpadActiveDimBadgeText = new TextBlock
+        {
+            Text = $"{cfg.Scratchpad.ActiveMonitorDimOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _scratchpadActiveDimBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scratchpadActiveDimBadgeText
+        };
+        _scratchpadActiveDimSlider.ValueChanged += (_, e) =>
+            _scratchpadActiveDimBadgeText.Text = $"{(int)Math.Round(e.NewValue)} %";
+
+        _scratchpadDimOthersToggle = CreateToggleSwitch(cfg.Scratchpad.DimOtherMonitors);
+        _scratchpadOthersDimSlider = new Slider
+        {
+            Minimum = 10,
+            Maximum = 95,
+            Value = cfg.Scratchpad.OtherMonitorsDimOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _scratchpadOthersDimBadgeText = new TextBlock
+        {
+            Text = $"{cfg.Scratchpad.OtherMonitorsDimOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _scratchpadOthersDimBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scratchpadOthersDimBadgeText
+        };
+        _scratchpadOthersDimSlider.ValueChanged += (_, e) =>
+            _scratchpadOthersDimBadgeText.Text = $"{(int)Math.Round(e.NewValue)} %";
+
+        _toggleScratchpadBox = CreateHotkeyBox(cfg.Keybinds.ToggleScratchpad);
+        _moveScratchpadBox = CreateHotkeyBox(cfg.Keybinds.MoveToScratchpad);
 
         _switchModCombo = CreateModifierCombo(cfg.Keybinds.SwitchModifier);
         _moveModCombo = CreateModifierCombo(cfg.Keybinds.MoveModifier);
@@ -1292,6 +1409,83 @@ public sealed class SettingsWindow : Window
                 v => { _selectedBarPos = v; UpdateAllSelectorsVisuals(); })));
         _pages["OsdBar"] = osdBar;
 
+        // === 4B. SCRATCHPAD ===
+        var scratchpadPage = new StackPanel();
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Enable Scratchpad",
+            "Keep a hidden mini virtual desktop of quick-access apps you can summon over any workspace and dismiss anytime.",
+            _scratchpadEnabledToggle));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Scratchpad Scope",
+            "Independent keeps a separate scratchpad per monitor; Global shares one pool and summons it only on your active monitor.",
+            CreateSegmentedControl(
+                [(ScratchpadMode.Independent, "Independent"), (ScratchpadMode.Global, "Global (Active Monitor)")],
+                _scratchpadModePills,
+                v => { _selectedScratchpadMode = v; UpdateAllSelectorsVisuals(); })));
+
+        var spWinOpacityRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        spWinOpacityRow.Children.Add(_scratchpadWindowOpacitySlider);
+        spWinOpacityRow.Children.Add(_scratchpadWindowOpacityBadge);
+        var spWinOpacityStack = new StackPanel { Orientation = Orientation.Vertical };
+        spWinOpacityStack.Children.Add(spWinOpacityRow);
+        spWinOpacityStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Ghost", 70), ("Translucent", 85), ("Subtle", 95), ("Solid", 100) },
+            v => _scratchpadWindowOpacitySlider.Value = v));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Scratchpad Window Opacity",
+            "Transparency applied to apps while summoned in the scratchpad (100% keeps apps fully opaque; restores automatically on remove/exit).",
+            spWinOpacityStack));
+
+        scratchpadPage.Children.Add(CreateGroupHeader("Screen Dimming Overlays"));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Dim Active Monitor Behind Scratchpad",
+            "Show a translucent backdrop between your active workspace and the floating scratchpad apps.",
+            _scratchpadDimActiveToggle));
+
+        var spActiveDimRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        spActiveDimRow.Children.Add(_scratchpadActiveDimSlider);
+        spActiveDimRow.Children.Add(_scratchpadActiveDimBadge);
+        var spActiveDimStack = new StackPanel { Orientation = Orientation.Vertical };
+        spActiveDimStack.Children.Add(spActiveDimRow);
+        spActiveDimStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Subtle", 20), ("Balanced", 35), ("Deep", 55), ("Heavy", 75) },
+            v => _scratchpadActiveDimSlider.Value = v));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Active Monitor Dim Strength",
+            "How much to dim the regular workspace behind the summoned scratchpad.",
+            spActiveDimStack));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Dim Other Monitors",
+            "Overlay a click-through dim layer over all non-active displays while the scratchpad is open.",
+            _scratchpadDimOthersToggle));
+
+        var spOthersDimRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        spOthersDimRow.Children.Add(_scratchpadOthersDimSlider);
+        spOthersDimRow.Children.Add(_scratchpadOthersDimBadge);
+        var spOthersDimStack = new StackPanel { Orientation = Orientation.Vertical };
+        spOthersDimStack.Children.Add(spOthersDimRow);
+        spOthersDimStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Light", 30), ("Balanced", 55), ("Dark", 75), ("Focus", 85) },
+            v => _scratchpadOthersDimSlider.Value = v));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Other Monitors Dim Strength",
+            "Opacity of the dim overlay placed on non-active displays when Dim Other Monitors is enabled.",
+            spOthersDimStack));
+
+        scratchpadPage.Children.Add(CreateGroupHeader("Scratchpad Shortcuts (click box and press combo)"));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Toggle Scratchpad",
+            "Summon or dismiss the scratchpad on the active monitor.",
+            _toggleScratchpadBox));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Send / Remove Active Window",
+            "Stash the focused app into the scratchpad, or pull a scratchpad app back into your current workspace.",
+            _moveScratchpadBox));
+        _pages["Scratchpad"] = scratchpadPage;
+
         // === 5. MONITORS ===
         var monitorsPage = new StackPanel();
         monitorsPage.Children.Add(BuildMonitorTopologyCard());
@@ -1303,7 +1497,25 @@ public sealed class SettingsWindow : Window
             string orientation = m.Bounds.Height > m.Bounds.Width ? "Portrait" : "Landscape";
             string title = $"Monitor {i + 1}{primaryTag}";
             string desc = $"{m.Bounds.Width} × {m.Bounds.Height}  •  {orientation}  •  {(int)Math.Round(m.DpiScale * 100)}% DPI  •  {m.DeviceName}";
-            monitorsPage.Children.Add(CreateSettingCard(title, desc, _monitorToggles[m.DeviceName]));
+
+            var controlsRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var wsCol = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+            var wsLbl = new TextBlock { Text = "Workspaces", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) };
+            _secondaryLabels.Add(wsLbl);
+            wsCol.Children.Add(wsLbl);
+            wsCol.Children.Add(_monitorToggles[m.DeviceName]);
+
+            var spCol = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center };
+            var spLbl = new TextBlock { Text = "Scratchpad", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) };
+            _secondaryLabels.Add(spLbl);
+            spCol.Children.Add(spLbl);
+            spCol.Children.Add(_monitorScratchpadToggles[m.DeviceName]);
+
+            controlsRow.Children.Add(wsCol);
+            controlsRow.Children.Add(spCol);
+
+            monitorsPage.Children.Add(CreateSettingCard(title, desc, controlsRow));
         }
         _pages["Monitors"] = monitorsPage;
 
@@ -2558,6 +2770,7 @@ public sealed class SettingsWindow : Window
         ApplySegmented(_backdropPills, _selectedBackdrop);
         ApplySegmented(_osdOrientPills, _selectedOsdOrient);
         ApplySegmented(_barPosPills, _selectedBarPos);
+        ApplySegmented(_scratchpadModePills, _selectedScratchpadMode);
 
         // Titlebar mode badge
         _modeBadgeText.Text = _selectedMode == WorkspaceMode.Global ? "GLOBAL" : "INDEPENDENT";
@@ -2692,6 +2905,14 @@ public sealed class SettingsWindow : Window
         _panelOpacityBadgeText.Foreground = accentBrush;
         _scrimOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
         _scrimOpacityBadgeText.Foreground = accentBrush;
+        _windowOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _windowOpacityBadgeText.Foreground = accentBrush;
+        _scratchpadWindowOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _scratchpadWindowOpacityBadgeText.Foreground = accentBrush;
+        _scratchpadActiveDimBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _scratchpadActiveDimBadgeText.Foreground = accentBrush;
+        _scratchpadOthersDimBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _scratchpadOthersDimBadgeText.Foreground = accentBrush;
 
         foreach (var pill in _durationPresetPills.Concat(_runningAppChips).Concat(_surfacePresetPills))
         {
@@ -2898,6 +3119,11 @@ public sealed class SettingsWindow : Window
             .Select(kv => kv.Key)
             .ToList();
 
+        var disabledScratchpadMonitors = _monitorScratchpadToggles
+            .Where(kv => kv.Value.IsChecked != true)
+            .Select(kv => kv.Key)
+            .ToList();
+
         var updated = new AppConfig
         {
             Mode = _selectedMode,
@@ -2942,7 +3168,9 @@ public sealed class SettingsWindow : Window
                 TogglePin = _togglePinBox.Text.Trim(),
                 Overview = _overviewBox.Text.Trim(),
                 ToggleMode = _toggleModeBox.Text.Trim(),
-                RestoreAll = _restoreAllBox.Text.Trim()
+                RestoreAll = _restoreAllBox.Text.Trim(),
+                ToggleScratchpad = _toggleScratchpadBox.Text.Trim(),
+                MoveToScratchpad = _moveScratchpadBox.Text.Trim()
             },
             Rules = new WindowRulesConfig
             {
@@ -2957,6 +3185,17 @@ public sealed class SettingsWindow : Window
                         SwitchToWorkspace = r.SwitchToWorkspace
                     })
                     .ToList()
+            },
+            Scratchpad = new ScratchpadConfig
+            {
+                Enabled = _scratchpadEnabledToggle.IsChecked ?? true,
+                Mode = _selectedScratchpadMode,
+                WindowOpacity = (int)Math.Round(_scratchpadWindowOpacitySlider.Value),
+                DimActiveMonitor = _scratchpadDimActiveToggle.IsChecked ?? true,
+                ActiveMonitorDimOpacity = (int)Math.Round(_scratchpadActiveDimSlider.Value),
+                DimOtherMonitors = _scratchpadDimOthersToggle.IsChecked ?? false,
+                OtherMonitorsDimOpacity = (int)Math.Round(_scratchpadOthersDimSlider.Value),
+                DisabledMonitors = disabledScratchpadMonitors
             },
             Updates = new UpdateConfig
             {
@@ -3017,6 +3256,17 @@ public sealed class SettingsWindow : Window
         _saveSessionToggle.IsChecked = def.SaveAndRestoreSession;
         foreach (var toggle in _monitorToggles.Values)
             toggle.IsChecked = true;
+        foreach (var toggle in _monitorScratchpadToggles.Values)
+            toggle.IsChecked = true;
+        _scratchpadEnabledToggle.IsChecked = def.Scratchpad.Enabled;
+        _selectedScratchpadMode = def.Scratchpad.Mode;
+        _scratchpadWindowOpacitySlider.Value = def.Scratchpad.WindowOpacity;
+        _scratchpadDimActiveToggle.IsChecked = def.Scratchpad.DimActiveMonitor;
+        _scratchpadActiveDimSlider.Value = def.Scratchpad.ActiveMonitorDimOpacity;
+        _scratchpadDimOthersToggle.IsChecked = def.Scratchpad.DimOtherMonitors;
+        _scratchpadOthersDimSlider.Value = def.Scratchpad.OtherMonitorsDimOpacity;
+        _toggleScratchpadBox.Text = def.Keybinds.ToggleScratchpad;
+        _moveScratchpadBox.Text = def.Keybinds.MoveToScratchpad;
         SelectComboValue(_switchModCombo, def.Keybinds.SwitchModifier);
         SelectComboValue(_moveModCombo, def.Keybinds.MoveModifier);
         SelectComboValue(_swapModCombo, def.Keybinds.SwapModifier);
