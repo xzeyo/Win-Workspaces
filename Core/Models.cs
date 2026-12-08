@@ -14,6 +14,23 @@ public enum ScratchpadMode
     Global
 }
 
+public enum ToastPosition
+{
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight
+}
+
+public enum ToastSize
+{
+    Compact,
+    Medium,
+    Large
+}
+
 public enum MonitorTargetMode
 {
     Cursor,

@@ -104,6 +104,11 @@ public sealed class AppConfig
             BlockBackgroundInteraction = Scratchpad.BlockBackgroundInteraction,
             HideOnFullscreenApps = Scratchpad.HideOnFullscreenApps,
             SuppressedProcesses = [.. Scratchpad.SuppressedProcesses],
+            ShowToast = Scratchpad.ShowToast,
+            ToastPosition = Scratchpad.ToastPosition,
+            ToastSize = Scratchpad.ToastSize,
+            ToastDurationMs = Scratchpad.ToastDurationMs,
+            ToastOpacity = Scratchpad.ToastOpacity,
             DisabledMonitors = [.. Scratchpad.DisabledMonitors]
         },
         Updates = new UpdateConfig
@@ -129,6 +134,8 @@ public sealed class AppConfig
         Scratchpad.WindowOpacity = Math.Clamp(Scratchpad.WindowOpacity, 40, 100);
         Scratchpad.ActiveMonitorDimOpacity = Math.Clamp(Scratchpad.ActiveMonitorDimOpacity, 0, 90);
         Scratchpad.OtherMonitorsDimOpacity = Math.Clamp(Scratchpad.OtherMonitorsDimOpacity, 10, 95);
+        Scratchpad.ToastDurationMs = Math.Clamp(Scratchpad.ToastDurationMs, 600, 5000);
+        Scratchpad.ToastOpacity = Math.Clamp(Scratchpad.ToastOpacity, 40, 100);
         Scratchpad.DisabledMonitors ??= [];
         Scratchpad.SuppressedProcesses = (Scratchpad.SuppressedProcesses ?? [])
             .Select(s => s?.Trim() ?? string.Empty)
@@ -246,5 +253,10 @@ public sealed class ScratchpadConfig
     public bool BlockBackgroundInteraction { get; set; } = false;
     public bool HideOnFullscreenApps { get; set; } = true;
     public List<string> SuppressedProcesses { get; set; } = [];
+    public bool ShowToast { get; set; } = true;
+    public ToastPosition ToastPosition { get; set; } = ToastPosition.TopCenter;
+    public ToastSize ToastSize { get; set; } = ToastSize.Medium;
+    public int ToastDurationMs { get; set; } = 1800;
+    public int ToastOpacity { get; set; } = 88;
     public List<string> DisabledMonitors { get; set; } = [];
 }

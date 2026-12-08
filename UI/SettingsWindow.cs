@@ -67,6 +67,7 @@ public sealed class SettingsWindow : Window
     public event Action? WindowFocusChanged;
     public IntPtr NativeHandle => new WindowInteropHelper(this).Handle;
     private readonly Action? _onPrepareExitForUpdate;
+    private readonly Action<ScratchpadConfig, ThemePalette>? _onPreviewScratchpadToast;
     private readonly CancellationTokenSource _updateCts = new();
     private UpdateInfo? _latestUpdateInfo;
     private bool _isUpdateBusy;
@@ -82,6 +83,8 @@ public sealed class SettingsWindow : Window
     private OsdOrientation _selectedOsdOrient;
     private BarPosition _selectedBarPos;
     private ScratchpadMode _selectedScratchpadMode;
+    private ToastPosition _selectedToastPos;
+    private ToastSize _selectedToastSize;
 
     private ThemePalette _theme;
     private bool _backdropActive;
@@ -128,11 +131,14 @@ public sealed class SettingsWindow : Window
     private readonly Dictionary<OsdOrientation, (Border Pill, TextBlock Label)> _osdOrientPills = [];
     private readonly Dictionary<BarPosition, (Border Pill, TextBlock Label)> _barPosPills = [];
     private readonly Dictionary<ScratchpadMode, (Border Pill, TextBlock Label)> _scratchpadModePills = [];
+    private readonly Dictionary<ToastPosition, (Border Pill, TextBlock Label)> _toastPosButtons = [];
+    private readonly Dictionary<ToastSize, (Border Pill, TextBlock Label)> _toastSizePills = [];
     private readonly Dictionary<string, (Border Box, TextBlock Title, TextBlock Sub)> _monitorDiagramBoxes = [];
     private readonly List<Border> _durationPresetPills = [];
     private readonly List<Border> _runningAppChips = [];
 
     private Border? _osdMonitorFrame;
+    private Border? _toastMonitorFrame;
     private Border? _monitorsTopologyCanvasBorder;
 
     // Controls
@@ -168,6 +174,14 @@ public sealed class SettingsWindow : Window
     private readonly ToggleButton _scratchpadEnabledToggle;
     private readonly ToggleButton _scratchpadBlockBgToggle;
     private readonly ToggleButton _scratchpadHideFullscreenToggle;
+    private readonly ToggleButton _scratchpadShowToastToggle;
+    private readonly Slider _scratchpadToastDurationSlider;
+    private readonly TextBlock _scratchpadToastDurationBadgeText;
+    private readonly Border _scratchpadToastDurationBadge;
+    private readonly Slider _scratchpadToastOpacitySlider;
+    private readonly TextBlock _scratchpadToastOpacityBadgeText;
+    private readonly Border _scratchpadToastOpacityBadge;
+    private readonly Button _previewToastBtn;
     private readonly List<string> _scratchpadSuppressedProcs;
     private readonly TextBox _scratchpadSuppressProcBox;
     private readonly Button _addScratchpadSuppressBtn;
@@ -260,12 +274,14 @@ public sealed class SettingsWindow : Window
         Func<AppConfig, List<string>> onSaveAndApply,
         Action? onPrepareExitForUpdate = null,
         string initialTab = "General",
-        UpdateInfo? preloadedUpdate = null)
+        UpdateInfo? preloadedUpdate = null,
+        Action<ScratchpadConfig, ThemePalette>? onPreviewScratchpadToast = null)
     {
         _configManager = configManager;
         _monitors = monitors;
         _onSaveAndApply = onSaveAndApply;
         _onPrepareExitForUpdate = onPrepareExitForUpdate;
+        _onPreviewScratchpadToast = onPreviewScratchpadToast;
 
         _monitors.Refresh();
         var cfg = configManager.Current;
@@ -280,6 +296,8 @@ public sealed class SettingsWindow : Window
         _selectedOsdOrient = cfg.OsdOrientation;
         _selectedBarPos = cfg.PersistentBarPosition;
         _selectedScratchpadMode = cfg.Scratchpad.Mode;
+        _selectedToastPos = cfg.Scratchpad.ToastPosition;
+        _selectedToastSize = cfg.Scratchpad.ToastSize;
         _customBase = ParseHexColor(cfg.CustomTheme.Base, Color.FromRgb(16, 20, 28));
         _customCanvas = ParseHexColor(cfg.CustomTheme.Canvas, Color.FromRgb(11, 15, 22));
         _customText = ParseHexColor(cfg.CustomTheme.Text, Color.FromRgb(242, 245, 251));
@@ -461,6 +479,65 @@ public sealed class SettingsWindow : Window
         _scratchpadEnabledToggle = CreateToggleSwitch(cfg.Scratchpad.Enabled);
         _scratchpadBlockBgToggle = CreateToggleSwitch(cfg.Scratchpad.BlockBackgroundInteraction);
         _scratchpadHideFullscreenToggle = CreateToggleSwitch(cfg.Scratchpad.HideOnFullscreenApps);
+        _scratchpadShowToastToggle = CreateToggleSwitch(cfg.Scratchpad.ShowToast);
+        _scratchpadToastDurationSlider = new Slider
+        {
+            Minimum = 600,
+            Maximum = 5000,
+            Value = cfg.Scratchpad.ToastDurationMs,
+            TickFrequency = 100,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _scratchpadToastDurationBadgeText = new TextBlock
+        {
+            Text = $"{cfg.Scratchpad.ToastDurationMs} ms",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _scratchpadToastDurationBadge = new Border
+        {
+            MinWidth = 64,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scratchpadToastDurationBadgeText
+        };
+        _scratchpadToastDurationSlider.ValueChanged += (_, e) =>
+            _scratchpadToastDurationBadgeText.Text = $"{(int)Math.Round(e.NewValue)} ms";
+        _scratchpadToastOpacitySlider = new Slider
+        {
+            Minimum = 40,
+            Maximum = 100,
+            Value = cfg.Scratchpad.ToastOpacity,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _scratchpadToastOpacityBadgeText = new TextBlock
+        {
+            Text = $"{cfg.Scratchpad.ToastOpacity} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _scratchpadToastOpacityBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _scratchpadToastOpacityBadgeText
+        };
+        _scratchpadToastOpacitySlider.ValueChanged += (_, e) =>
+            _scratchpadToastOpacityBadgeText.Text = $"{(int)Math.Round(e.NewValue)} %";
+        _previewToastBtn = CreateRoundedButton("Preview Toast", VectorIcons.Scratchpad);
+        _previewToastBtn.Padding = new Thickness(12, 6, 12, 6);
+        _previewToastBtn.Click += (_, _) => _onPreviewScratchpadToast?.Invoke(BuildCurrentScratchpadDraftConfig(), _theme);
+        _secondaryButtons.Add(_previewToastBtn);
         _scratchpadSuppressedProcs = cfg.Scratchpad.SuppressedProcesses
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1566,6 +1643,78 @@ public sealed class SettingsWindow : Window
             _scratchpadHideFullscreenToggle));
 
         scratchpadPage.Children.Add(BuildScratchpadSuppressedAppsCard());
+
+        scratchpadPage.Children.Add(CreateGroupHeader("Mini Toast Notifications"));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Show Mini Toast When Unavailable",
+            "Display a brief, non-activating mini toast on screen if the scratchpad cannot open (fullscreen app, excluded program, disabled, or empty). Follows Independent / Global mode.",
+            _scratchpadShowToastToggle));
+
+        var toastPosGrid = new Grid { Width = 248, Height = 96 };
+        toastPosGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        toastPosGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        toastPosGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        toastPosGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        toastPosGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        AddToastPosNode(toastPosGrid, ToastPosition.TopLeft, "Top L", 0, 0);
+        AddToastPosNode(toastPosGrid, ToastPosition.TopCenter, "Top", 0, 1);
+        AddToastPosNode(toastPosGrid, ToastPosition.TopRight, "Top R", 0, 2);
+        AddToastPosNode(toastPosGrid, ToastPosition.BottomLeft, "Bot L", 1, 0);
+        AddToastPosNode(toastPosGrid, ToastPosition.BottomCenter, "Bottom", 1, 1);
+        AddToastPosNode(toastPosGrid, ToastPosition.BottomRight, "Bot R", 1, 2);
+
+        _toastMonitorFrame = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
+            BorderThickness = new Thickness(1.5),
+            Padding = new Thickness(8),
+            Child = toastPosGrid
+        };
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Mini Toast Position",
+            "Click any edge or corner zone inside the monitor preview to anchor the mini toast.",
+            _toastMonitorFrame));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Mini Toast Size",
+            "Choose between a single-line Compact pill, Medium card, or Large notification.",
+            CreateSegmentedControl(
+                [(ToastSize.Compact, "Compact"), (ToastSize.Medium, "Medium"), (ToastSize.Large, "Large")],
+                _toastSizePills,
+                v => { _selectedToastSize = v; UpdateAllSelectorsVisuals(); })));
+
+        var toastDurRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        toastDurRow.Children.Add(_scratchpadToastDurationSlider);
+        toastDurRow.Children.Add(_scratchpadToastDurationBadge);
+        var toastDurStack = new StackPanel { Orientation = Orientation.Vertical };
+        toastDurStack.Children.Add(toastDurRow);
+        toastDurStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Quick · 1.2s", 1200), ("Balanced · 1.8s", 1800), ("Long · 3.0s", 3000) },
+            v => _scratchpadToastDurationSlider.Value = v));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Mini Toast Duration",
+            "How long the mini toast stays visible before fading out.",
+            toastDurStack));
+
+        var toastOpRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        toastOpRow.Children.Add(_scratchpadToastOpacitySlider);
+        toastOpRow.Children.Add(_scratchpadToastOpacityBadge);
+        var toastOpStack = new StackPanel { Orientation = Orientation.Vertical };
+        toastOpStack.Children.Add(toastOpRow);
+        toastOpStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Subtle", 65), ("Balanced", 88), ("Solid", 100) },
+            v => _scratchpadToastOpacitySlider.Value = v));
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Mini Toast Opacity",
+            "Background translucency of the mini toast.",
+            toastOpStack));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Test Mini Toast",
+            "Preview your current position, size, opacity, and Independent/Global scope live on screen.",
+            _previewToastBtn));
 
         scratchpadPage.Children.Add(CreateGroupHeader("Scratchpad Shortcuts (click box and press combo)"));
         scratchpadPage.Children.Add(CreateSettingCard(
@@ -2952,6 +3101,56 @@ public sealed class SettingsWindow : Window
         _osdPosButtons[pos] = (pill, txt);
     }
 
+    private void AddToastPosNode(Grid grid, ToastPosition pos, string label, int row, int col)
+    {
+        var txt = new TextBlock
+        {
+            Text = label,
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
+            Margin = new Thickness(3),
+            Cursor = Cursors.Hand,
+            BorderThickness = new Thickness(1),
+            Child = txt
+        };
+        pill.MouseLeftButtonUp += (_, _) =>
+        {
+            _selectedToastPos = pos;
+            UpdateAllSelectorsVisuals();
+        };
+        Grid.SetRow(pill, row);
+        Grid.SetColumn(pill, col);
+        grid.Children.Add(pill);
+        _toastPosButtons[pos] = (pill, txt);
+    }
+
+    private ScratchpadConfig BuildCurrentScratchpadDraftConfig() => new()
+    {
+        Enabled = _scratchpadEnabledToggle.IsChecked ?? true,
+        Mode = _selectedScratchpadMode,
+        WindowOpacity = (int)Math.Round(_scratchpadWindowOpacitySlider.Value),
+        DimActiveMonitor = _scratchpadDimActiveToggle.IsChecked ?? true,
+        ActiveMonitorDimOpacity = (int)Math.Round(_scratchpadActiveDimSlider.Value),
+        DimOtherMonitors = _scratchpadDimOthersToggle.IsChecked ?? false,
+        OtherMonitorsDimOpacity = (int)Math.Round(_scratchpadOthersDimSlider.Value),
+        BlockBackgroundInteraction = _scratchpadBlockBgToggle.IsChecked ?? false,
+        HideOnFullscreenApps = _scratchpadHideFullscreenToggle.IsChecked ?? true,
+        SuppressedProcesses = [.. _scratchpadSuppressedProcs],
+        ShowToast = _scratchpadShowToastToggle.IsChecked ?? true,
+        ToastPosition = _selectedToastPos,
+        ToastSize = _selectedToastSize,
+        ToastDurationMs = (int)Math.Round(_scratchpadToastDurationSlider.Value),
+        ToastOpacity = (int)Math.Round(_scratchpadToastOpacitySlider.Value),
+        DisabledMonitors = _monitorScratchpadToggles.Where(kv => kv.Value.IsChecked != true).Select(kv => kv.Key).ToList()
+    };
+
+
     private Border CreateSegmentedControl<T>(
         (T Value, string Label)[] options,
         Dictionary<T, (Border Pill, TextBlock Label)> store,
@@ -3060,6 +3259,7 @@ public sealed class SettingsWindow : Window
         ApplySegmented(_osdOrientPills, _selectedOsdOrient);
         ApplySegmented(_barPosPills, _selectedBarPos);
         ApplySegmented(_scratchpadModePills, _selectedScratchpadMode);
+        ApplySegmented(_toastSizePills, _selectedToastSize);
 
         // Titlebar mode badge
         _modeBadgeText.Text = _selectedMode == WorkspaceMode.Global ? "GLOBAL" : "INDEPENDENT";
@@ -3089,6 +3289,14 @@ public sealed class SettingsWindow : Window
         foreach (var (pos, parts) in _osdPosButtons)
         {
             bool active = pos == _selectedOsdPos;
+            parts.Pill.Background = active ? accentBrush : ThemePalette.Brush(_theme.PillInactive);
+            parts.Pill.BorderBrush = active ? accentBrush : borderBrush;
+            parts.Label.Foreground = active ? ThemePalette.Brush(_theme.AccentText) : secondaryBrush;
+        }
+
+        foreach (var (pos, parts) in _toastPosButtons)
+        {
+            bool active = pos == _selectedToastPos;
             parts.Pill.Background = active ? accentBrush : ThemePalette.Brush(_theme.PillInactive);
             parts.Pill.BorderBrush = active ? accentBrush : borderBrush;
             parts.Label.Foreground = active ? ThemePalette.Brush(_theme.AccentText) : secondaryBrush;
@@ -3181,6 +3389,11 @@ public sealed class SettingsWindow : Window
             _osdMonitorFrame.Background = ThemePalette.Brush(_theme.CanvasBg);
             _osdMonitorFrame.BorderBrush = ctrlBorder;
         }
+        if (_toastMonitorFrame is not null)
+        {
+            _toastMonitorFrame.Background = ThemePalette.Brush(_theme.CanvasBg);
+            _toastMonitorFrame.BorderBrush = ctrlBorder;
+        }
 
         if (_monitorsTopologyCanvasBorder is not null)
         {
@@ -3202,6 +3415,10 @@ public sealed class SettingsWindow : Window
         _scratchpadActiveDimBadgeText.Foreground = accentBrush;
         _scratchpadOthersDimBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
         _scratchpadOthersDimBadgeText.Foreground = accentBrush;
+        _scratchpadToastDurationBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _scratchpadToastDurationBadgeText.Foreground = accentBrush;
+        _scratchpadToastOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _scratchpadToastOpacityBadgeText.Foreground = accentBrush;
 
         foreach (var pill in _durationPresetPills.Concat(_runningAppChips).Concat(_surfacePresetPills))
         {
@@ -3508,6 +3725,11 @@ public sealed class SettingsWindow : Window
                 BlockBackgroundInteraction = _scratchpadBlockBgToggle.IsChecked ?? false,
                 HideOnFullscreenApps = _scratchpadHideFullscreenToggle.IsChecked ?? true,
                 SuppressedProcesses = [.. _scratchpadSuppressedProcs],
+                ShowToast = _scratchpadShowToastToggle.IsChecked ?? true,
+                ToastPosition = _selectedToastPos,
+                ToastSize = _selectedToastSize,
+                ToastDurationMs = (int)Math.Round(_scratchpadToastDurationSlider.Value),
+                ToastOpacity = (int)Math.Round(_scratchpadToastOpacitySlider.Value),
                 DisabledMonitors = disabledScratchpadMonitors
             },
             Updates = new UpdateConfig
@@ -3580,6 +3802,11 @@ public sealed class SettingsWindow : Window
         _scratchpadOthersDimSlider.Value = def.Scratchpad.OtherMonitorsDimOpacity;
         _scratchpadBlockBgToggle.IsChecked = def.Scratchpad.BlockBackgroundInteraction;
         _scratchpadHideFullscreenToggle.IsChecked = def.Scratchpad.HideOnFullscreenApps;
+        _scratchpadShowToastToggle.IsChecked = def.Scratchpad.ShowToast;
+        _selectedToastPos = def.Scratchpad.ToastPosition;
+        _selectedToastSize = def.Scratchpad.ToastSize;
+        _scratchpadToastDurationSlider.Value = def.Scratchpad.ToastDurationMs;
+        _scratchpadToastOpacitySlider.Value = def.Scratchpad.ToastOpacity;
         _scratchpadSuppressedProcs.Clear();
         _scratchpadSuppressProcBox.Text = string.Empty;
         RebuildScratchpadSuppressedList();

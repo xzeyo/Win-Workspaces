@@ -2,7 +2,7 @@
 ; Builds dist\Workspaces-Setup-win-x64.exe from publish\Workspaces.exe
 
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "2.0.0"
 #endif
 
 #define AppName "Workspaces"

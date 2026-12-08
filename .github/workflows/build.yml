@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional version override (e.g. 1.3.0)'
+        description: 'Optional version override (e.g. 2.0.0)'
         required: false
         default: ''
 
@@ -39,7 +39,7 @@ jobs:
               $raw = $proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
             }
           }
-          if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "1.3.0" }
+          if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "2.0.0" }
           $numeric = ($raw -split '-')[0]
           $parts = $numeric.Split('.')
           while ($parts.Count -lt 3) { $parts += '0' }
