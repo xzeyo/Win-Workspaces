@@ -174,6 +174,22 @@ public sealed class SettingsWindow : Window
     private readonly TextBox _pinnedProcsBox;
     private readonly TextBox _ignoredProcsBox;
 
+    // App-to-Workspace pinning controls
+    private readonly List<AppWorkspaceRule> _workspaceAppRules;
+    private readonly TextBox _ruleProcBox;
+    private readonly ComboBox _ruleWorkspaceCombo;
+    private readonly ComboBox _ruleMonitorCombo;
+    private readonly ToggleButton _ruleSwitchToggle;
+    private readonly Button _addWorkspaceRuleBtn;
+    private readonly StackPanel _workspaceRulesListPanel;
+    private readonly List<Border> _workspaceRuleRows = [];
+    private readonly List<TextBlock> _workspaceRulePrimaryTexts = [];
+    private readonly List<TextBlock> _workspaceRuleSecondaryTexts = [];
+    private readonly List<Border> _workspaceRuleBadges = [];
+    private readonly List<TextBlock> _workspaceRuleBadgeTexts = [];
+    private readonly List<Button> _workspaceRuleDeleteButtons = [];
+    private readonly List<(string Label, string DeviceName)> _monitorRuleChoices = [];
+
     // Updates tab controls
     private readonly ToggleButton _checkUpdatesStartupToggle;
     private readonly ToggleButton _includePrereleasesToggle;
@@ -416,6 +432,45 @@ public sealed class SettingsWindow : Window
 
         _pinnedProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.PinnedProcesses), "Comma-separated process names, e.g. Spotify, Discord");
         _ignoredProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.IgnoredProcesses), "Comma-separated process names, e.g. Taskmgr, ShareX");
+
+        // App-to-Workspace rules
+        _workspaceAppRules = cfg.Rules.WorkspaceApps
+            .Select(r => new AppWorkspaceRule
+            {
+                ProcessName = r.ProcessName,
+                Workspace = Math.Clamp(r.Workspace, 1, 9),
+                MonitorDeviceName = r.MonitorDeviceName ?? string.Empty,
+                SwitchToWorkspace = r.SwitchToWorkspace
+            })
+            .ToList();
+
+        _ruleProcBox = CreateTextBox(string.Empty, "Process name without .exe, e.g. Spotify, Discord, Code");
+        _ruleProcBox.Width = 155;
+
+        _ruleWorkspaceCombo = new ComboBox { Width = 112 };
+        for (int i = 1; i <= 9; i++)
+            _ruleWorkspaceCombo.Items.Add($"Workspace {i}");
+        _ruleWorkspaceCombo.SelectedIndex = 0;
+
+        _monitorRuleChoices.Add(("Any Monitor", string.Empty));
+        for (int i = 0; i < _monitors.Monitors.Count; i++)
+        {
+            var m = _monitors.Monitors[i];
+            string label = m.IsPrimary ? $"Monitor {i + 1} (Primary)" : $"Monitor {i + 1}";
+            _monitorRuleChoices.Add((label, m.DeviceName));
+        }
+        _ruleMonitorCombo = new ComboBox { Width = 152 };
+        foreach (var choice in _monitorRuleChoices)
+            _ruleMonitorCombo.Items.Add(choice.Label);
+        _ruleMonitorCombo.SelectedIndex = 0;
+
+        _ruleSwitchToggle = CreateToggleSwitch(true);
+
+        _addWorkspaceRuleBtn = CreateRoundedButton("Pin App", VectorIcons.Pin);
+        _addWorkspaceRuleBtn.Padding = new Thickness(12, 6, 12, 6);
+        _addWorkspaceRuleBtn.Click += (_, _) => AddOrUpdateWorkspaceRuleFromInputs();
+
+        _workspaceRulesListPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
 
         // Updates tab controls
         _checkUpdatesStartupToggle = CreateToggleSwitch(cfg.Updates.CheckOnStartup);
@@ -1239,9 +1294,10 @@ public sealed class SettingsWindow : Window
 
         // === 7. APP RULES ===
         var rules = new StackPanel();
-        rules.Children.Add(CreateSettingCard("Always Pinned Processes", "Apps that remain visible across every workspace (comma-separated, e.g. Spotify, Discord).", _pinnedProcsBox));
-        rules.Children.Add(CreateSettingCard("Ignored Processes", "Apps excluded from workspace management (comma-separated, e.g. Taskmgr, ShareX).", _ignoredProcsBox));
+        rules.Children.Add(BuildWorkspaceAppRulesCard());
         rules.Children.Add(BuildRunningAppsHelperCard());
+        rules.Children.Add(CreateSettingCard("Always Pinned (All Workspaces)", "Apps that stay visible across every workspace simultaneously (comma-separated, e.g. PiP, Overlay).", _pinnedProcsBox));
+        rules.Children.Add(CreateSettingCard("Ignored Processes", "Apps excluded from workspace management (comma-separated, e.g. Taskmgr, ShareX).", _ignoredProcsBox));
         _pages["Rules"] = rules;
 
         // === 8. UPDATES ===
@@ -1530,6 +1586,205 @@ public sealed class SettingsWindow : Window
         return card;
     }
 
+    private Border BuildWorkspaceAppRulesCard()
+    {
+        var title = new TextBlock { Text = "Pin Apps to a Specific Workspace", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
+        var desc = new TextBlock
+        {
+            Text = "Bind apps to a workspace so launching or opening them (even from Start Menu) switches to that workspace automatically.",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 10)
+        };
+        _primaryLabels.Add(title);
+        _secondaryLabels.Add(desc);
+
+        var inputRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+
+        _ruleProcBox.Margin = new Thickness(0, 0, 8, 8);
+        _ruleWorkspaceCombo.Margin = new Thickness(0, 0, 8, 8);
+        _ruleMonitorCombo.Margin = new Thickness(0, 0, 8, 8);
+        _addWorkspaceRuleBtn.Margin = new Thickness(0, 0, 0, 8);
+
+        inputRow.Children.Add(_ruleProcBox);
+        inputRow.Children.Add(_ruleWorkspaceCombo);
+        inputRow.Children.Add(_ruleMonitorCombo);
+        inputRow.Children.Add(_addWorkspaceRuleBtn);
+
+        var switchRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 4) };
+        var switchLbl = new TextBlock
+        {
+            Text = "Switch to workspace when app opens (off = send silently in background)",
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+        _secondaryLabels.Add(switchLbl);
+        switchRow.Children.Add(_ruleSwitchToggle);
+        switchRow.Children.Add(switchLbl);
+
+        RebuildWorkspaceRulesList();
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 13, 16, 13),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = new StackPanel
+            {
+                Children = { title, desc, inputRow, switchRow, _workspaceRulesListPanel }
+            }
+        };
+        _settingCards.Add(card);
+        return card;
+    }
+
+    private void AddOrUpdateWorkspaceRuleFromInputs()
+    {
+        string raw = _ruleProcBox.Text.Trim();
+        if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            raw = raw[..^4].Trim();
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            _statusText.Text = "Enter a process name (or click a running app chip below) first.";
+            return;
+        }
+
+        int ws = Math.Clamp(_ruleWorkspaceCombo.SelectedIndex + 1, 1, 9);
+        int monIdx = Math.Clamp(_ruleMonitorCombo.SelectedIndex, 0, Math.Max(0, _monitorRuleChoices.Count - 1));
+        string monDevice = _monitorRuleChoices.Count > 0 ? _monitorRuleChoices[monIdx].DeviceName : string.Empty;
+        bool switchOnOpen = _ruleSwitchToggle.IsChecked ?? true;
+
+        _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(raw, StringComparison.OrdinalIgnoreCase));
+        _workspaceAppRules.Add(new AppWorkspaceRule
+        {
+            ProcessName = raw,
+            Workspace = ws,
+            MonitorDeviceName = monDevice,
+            SwitchToWorkspace = switchOnOpen
+        });
+
+        _ruleProcBox.Text = string.Empty;
+        RebuildWorkspaceRulesList();
+        ApplyThemeInPlace();
+        _statusText.Text = $"Pinned '{raw}' to Workspace {ws}. Click Save & Apply to activate.";
+    }
+
+    private void RebuildWorkspaceRulesList()
+    {
+        _workspaceRulesListPanel.Children.Clear();
+        _workspaceRuleRows.Clear();
+        _workspaceRulePrimaryTexts.Clear();
+        _workspaceRuleSecondaryTexts.Clear();
+        _workspaceRuleBadges.Clear();
+        _workspaceRuleBadgeTexts.Clear();
+        _workspaceRuleDeleteButtons.Clear();
+
+        if (_workspaceAppRules.Count == 0)
+        {
+            var emptyTxt = new TextBlock
+            {
+                Text = "No apps pinned to specific workspaces yet.",
+                FontSize = 11.5,
+                Margin = new Thickness(2, 4, 0, 0)
+            };
+            _workspaceRuleSecondaryTexts.Add(emptyTxt);
+            _workspaceRulesListPanel.Children.Add(emptyTxt);
+            return;
+        }
+
+        foreach (var rule in _workspaceAppRules.OrderBy(r => r.Workspace).ThenBy(r => r.ProcessName))
+        {
+            var captured = rule;
+
+            var rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var leftPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var procText = new TextBlock
+            {
+                Text = rule.ProcessName,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _workspaceRulePrimaryTexts.Add(procText);
+
+            var wsBadgeText = new TextBlock
+            {
+                Text = $"Workspace {rule.Workspace}",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var wsBadge = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 2.5, 7, 2.5),
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = wsBadgeText
+            };
+            _workspaceRuleBadges.Add(wsBadge);
+            _workspaceRuleBadgeTexts.Add(wsBadgeText);
+
+            string monLabel = FormatRuleMonitorLabel(rule.MonitorDeviceName);
+            string actionLabel = rule.SwitchToWorkspace ? "Auto-switch" : "Silent";
+            var metaText = new TextBlock
+            {
+                Text = $"  ·  {monLabel}  ·  {actionLabel}",
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _workspaceRuleSecondaryTexts.Add(metaText);
+
+            leftPanel.Children.Add(procText);
+            leftPanel.Children.Add(wsBadge);
+            leftPanel.Children.Add(metaText);
+
+            var removeBtn = CreateRoundedButton("Remove");
+            removeBtn.Padding = new Thickness(10, 4, 10, 4);
+            removeBtn.FontSize = 11;
+            removeBtn.Click += (_, _) =>
+            {
+                _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(captured.ProcessName, StringComparison.OrdinalIgnoreCase));
+                RebuildWorkspaceRulesList();
+                ApplyThemeInPlace();
+                _statusText.Text = $"Removed '{captured.ProcessName}' rule. Click Save & Apply to confirm.";
+            };
+            _workspaceRuleDeleteButtons.Add(removeBtn);
+
+            Grid.SetColumn(leftPanel, 0);
+            Grid.SetColumn(removeBtn, 1);
+            rowGrid.Children.Add(leftPanel);
+            rowGrid.Children.Add(removeBtn);
+
+            var rowBorder = new Border
+            {
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 6),
+                Child = rowGrid
+            };
+            _workspaceRuleRows.Add(rowBorder);
+            _workspaceRulesListPanel.Children.Add(rowBorder);
+        }
+    }
+
+    private string FormatRuleMonitorLabel(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName))
+            return "Any Monitor";
+
+        var match = _monitorRuleChoices.FirstOrDefault(c => c.DeviceName.Equals(deviceName, StringComparison.OrdinalIgnoreCase));
+        return !string.IsNullOrEmpty(match.Label) ? match.Label : deviceName;
+    }
+
     private Border BuildRunningAppsHelperCard()
     {
         var tracker = new WindowTracker();
@@ -1555,10 +1810,16 @@ public sealed class SettingsWindow : Window
                 Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 6, 6),
                 Cursor = Cursors.Hand,
-                ToolTip = "Left-click to add to Pinned  •  Right-click to add to Ignored",
+                ToolTip = "Left-click: fill Workspace Pin input  •  Shift+click: Always Pinned (all workspaces)  •  Right-click: Ignored",
                 Child = txt
             };
-            chip.MouseLeftButtonUp += (_, _) => AppendProcessToBox(_pinnedProcsBox, name);
+            chip.MouseLeftButtonUp += (_, _) =>
+            {
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                    AppendProcessToBox(_pinnedProcsBox, name);
+                else
+                    _ruleProcBox.Text = name;
+            };
             chip.MouseRightButtonUp += (_, e) => { e.Handled = true; AppendProcessToBox(_ignoredProcsBox, name); };
             _runningAppChips.Add(chip);
             wrap.Children.Add(chip);
@@ -1572,7 +1833,7 @@ public sealed class SettingsWindow : Window
         }
 
         var title = new TextBlock { Text = "Quick-Add Running Apps", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
-        var desc = new TextBlock { Text = "Left-click a chip to always pin it, or right-click to ignore it.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) };
+        var desc = new TextBlock { Text = "Left-click a chip to pin it to a workspace above · Shift+click for All Workspaces · Right-click to ignore.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) };
         _primaryLabels.Add(title);
         _secondaryLabels.Add(desc);
 
@@ -2186,6 +2447,31 @@ public sealed class SettingsWindow : Window
         _installUpdateBtn.Background = accentBrush;
         _installUpdateBtn.BorderBrush = accentBrush;
 
+        _addWorkspaceRuleBtn.Foreground = accentTextBrush;
+        _addWorkspaceRuleBtn.Background = accentBrush;
+        _addWorkspaceRuleBtn.BorderBrush = accentBrush;
+
+        foreach (var row in _workspaceRuleRows)
+        {
+            row.Background = ctrlBg;
+            row.BorderBrush = ctrlBorder;
+        }
+        foreach (var t in _workspaceRulePrimaryTexts)
+            t.Foreground = primaryBrush;
+        foreach (var t in _workspaceRuleSecondaryTexts)
+            t.Foreground = secondaryBrush;
+        var ruleBadgeBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 36));
+        foreach (var b in _workspaceRuleBadges)
+            b.Background = ruleBadgeBg;
+        foreach (var t in _workspaceRuleBadgeTexts)
+            t.Foreground = accentBrush;
+        foreach (var btn in _workspaceRuleDeleteButtons)
+        {
+            btn.Foreground = primaryBrush;
+            btn.Background = secBtnBg;
+            btn.BorderBrush = surfaceBorder;
+        }
+
         _saveButton.Foreground = accentTextBrush;
         _saveButton.Background = accentBrush;
         _saveButton.BorderBrush = accentBrush;
@@ -2364,7 +2650,16 @@ public sealed class SettingsWindow : Window
             Rules = new WindowRulesConfig
             {
                 PinnedProcesses = ParseList(_pinnedProcsBox.Text),
-                IgnoredProcesses = ParseList(_ignoredProcsBox.Text)
+                IgnoredProcesses = ParseList(_ignoredProcsBox.Text),
+                WorkspaceApps = _workspaceAppRules
+                    .Select(r => new AppWorkspaceRule
+                    {
+                        ProcessName = r.ProcessName,
+                        Workspace = Math.Clamp(r.Workspace, 1, _selectedWorkspaceCount),
+                        MonitorDeviceName = r.MonitorDeviceName,
+                        SwitchToWorkspace = r.SwitchToWorkspace
+                    })
+                    .ToList()
             },
             Updates = new UpdateConfig
             {
@@ -2440,6 +2735,12 @@ public sealed class SettingsWindow : Window
         _restoreAllBox.Text = def.Keybinds.RestoreAll;
         _pinnedProcsBox.Text = string.Empty;
         _ignoredProcsBox.Text = string.Empty;
+        _workspaceAppRules.Clear();
+        _ruleProcBox.Text = string.Empty;
+        _ruleWorkspaceCombo.SelectedIndex = 0;
+        _ruleMonitorCombo.SelectedIndex = 0;
+        _ruleSwitchToggle.IsChecked = true;
+        RebuildWorkspaceRulesList();
         _checkUpdatesStartupToggle.IsChecked = def.Updates.CheckOnStartup;
         _includePrereleasesToggle.IsChecked = def.Updates.IncludePrereleases;
         _updateRepoBox.Text = def.Updates.Repository;

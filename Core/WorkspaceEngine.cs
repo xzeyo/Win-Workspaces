@@ -13,6 +13,11 @@ public sealed class WorkspaceEngine
     private readonly HashSet<IntPtr> _hiddenWindows = [];
     private readonly HashSet<IntPtr> _manualPinnedWindows = [];
     private readonly Dictionary<IntPtr, (uint Pid, string ProcessName)> _windowIdentityCache = [];
+    private readonly Dictionary<IntPtr, long> _recentInternalOps = [];
+    private readonly HashSet<IntPtr> _handledAssignedWindows = [];
+    private Dictionary<string, AppWorkspaceRule> _workspaceAppRules = new(StringComparer.OrdinalIgnoreCase);
+    private IntPtr _lastKnownForegroundWindow;
+    private int _internalOpDepth;
 
     private HashSet<string> _ignoredProcesses = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _pinnedProcesses = new(StringComparer.OrdinalIgnoreCase);
@@ -68,6 +73,22 @@ public sealed class WorkspaceEngine
             config.DisabledMonitors.Where(s => !string.IsNullOrWhiteSpace(s)),
             StringComparer.OrdinalIgnoreCase);
 
+        var previousRules = _workspaceAppRules;
+        var nextRules = new Dictionary<string, AppWorkspaceRule>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in config.Rules.WorkspaceApps)
+        {
+            string proc = NormalizeProcName(rule.ProcessName);
+            if (proc.Length == 0) continue;
+            nextRules[proc] = new AppWorkspaceRule
+            {
+                ProcessName = proc,
+                Workspace = Math.Clamp(rule.Workspace, 1, WorkspaceCount),
+                MonitorDeviceName = rule.MonitorDeviceName?.Trim() ?? string.Empty,
+                SwitchToWorkspace = rule.SwitchToWorkspace
+            };
+        }
+        _workspaceAppRules = nextRules;
+
         SyncMonitors();
 
         foreach (var monHandle in _activeWorkspacePerMonitor.Keys.ToList())
@@ -120,8 +141,88 @@ public sealed class WorkspaceEngine
             }
         }
 
+        ApplyChangedWorkspaceAppRules(previousRules);
+
         SetMode(config.Mode, notify: false);
         SyncHiddenJournal();
+    }
+
+    private void ApplyChangedWorkspaceAppRules(Dictionary<string, AppWorkspaceRule> previousRules)
+    {
+        if (_workspaceAppRules.Count == 0)
+            return;
+
+        // Only relocate already-open windows for rules that were newly added or modified
+        var changedProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (proc, rule) in _workspaceAppRules)
+        {
+            if (!previousRules.TryGetValue(proc, out var prev)
+                || prev.Workspace != rule.Workspace
+                || !string.Equals(prev.MonitorDeviceName, rule.MonitorDeviceName, StringComparison.OrdinalIgnoreCase))
+            {
+                changedProcs.Add(proc);
+            }
+        }
+
+        if (changedProcs.Count == 0)
+            return;
+
+        CaptureVisibleWindows();
+        PruneClosedWindows();
+
+        var monByDevice = _monitors.Monitors.ToDictionary(m => m.DeviceName, m => m, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (hwnd, state) in _windowMap.ToList())
+        {
+            if (!NativeMethods.IsWindow(hwnd) || IsPinned(hwnd))
+                continue;
+
+            string? proc = WindowTracker.GetProcessName(hwnd);
+            if (string.IsNullOrEmpty(proc) || !changedProcs.Contains(proc))
+                continue;
+
+            if (!_workspaceAppRules.TryGetValue(proc, out var rule))
+                continue;
+
+            IntPtr targetMon = state.Monitor;
+            if (!string.IsNullOrWhiteSpace(rule.MonitorDeviceName)
+                && monByDevice.TryGetValue(rule.MonitorDeviceName, out var monObj)
+                && !_disabledMonitors.Contains(monObj.DeviceName))
+            {
+                targetMon = monObj.Handle;
+                if (targetMon != state.Monitor)
+                    RelocateWindowToMonitor(hwnd, monObj);
+            }
+
+            if (IsMonitorDisabled(targetMon))
+                continue;
+
+            int targetWs = Math.Clamp(rule.Workspace, 1, WorkspaceCount);
+            _activeWorkspacePerMonitor.TryAdd(targetMon, 1);
+
+            _handledAssignedWindows.Add(hwnd);
+            _windowMap[hwnd] = (targetMon, targetWs);
+            _lastFocusedPerWorkspace[(targetMon, targetWs)] = hwnd;
+
+            if (_activeWorkspacePerMonitor[targetMon] == targetWs)
+            {
+                if (_hiddenWindows.Remove(hwnd))
+                    ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
+            }
+            else
+            {
+                if (NativeMethods.IsWindowVisible(hwnd)
+                    && NativeMethods.GetWindowRect(hwnd, out var rect)
+                    && rect.Width > 0 && rect.Height > 0)
+                {
+                    _lastKnownRects[hwnd] = rect;
+                }
+
+                CacheWindowIdentity(hwnd);
+                if (_hiddenWindows.Add(hwnd))
+                    ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+            }
+        }
     }
 
     public void SyncMonitors()
@@ -217,13 +318,16 @@ public sealed class WorkspaceEngine
         SwitchWorkspaceOnMonitor(activeMon, targetWorkspace, forceNotify);
     }
 
-    public void SwitchWorkspaceOnMonitor(IntPtr targetMonitorHandle, int targetWorkspace, bool forceNotify = false)
+    public void SwitchWorkspaceOnMonitor(IntPtr targetMonitorHandle, int targetWorkspace, bool forceNotify = false) =>
+        SwitchWorkspaceOnMonitorInternal(targetMonitorHandle, targetWorkspace, forceNotify, excludeFromCaptureHwnd: IntPtr.Zero);
+
+    private void SwitchWorkspaceOnMonitorInternal(IntPtr targetMonitorHandle, int targetWorkspace, bool forceNotify = false, IntPtr excludeFromCaptureHwnd = default)
     {
         if (targetWorkspace < 1 || targetWorkspace > WorkspaceCount)
             return;
 
         SyncMonitors();
-        CaptureVisibleWindows();
+        CaptureVisibleWindows(excludeFromCaptureHwnd);
         PruneClosedWindows();
 
         if (Mode == WorkspaceMode.Global)
@@ -479,12 +583,12 @@ public sealed class WorkspaceEngine
         if (targetWorkspace == activeWs)
         {
             if (_hiddenWindows.Remove(hwnd))
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+                ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
         }
         else
         {
             if (_hiddenWindows.Add(hwnd))
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+                ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
         }
 
         SyncHiddenJournal();
@@ -514,9 +618,9 @@ public sealed class WorkspaceEngine
             }
 
             if (NativeMethods.IsIconic(hwnd))
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+                ShowWindowInternal(hwnd, NativeMethods.SW_RESTORE);
 
-            NativeMethods.SetForegroundWindow(hwnd);
+            SetForegroundInternal(hwnd);
         }
     }
 
@@ -915,7 +1019,7 @@ public sealed class WorkspaceEngine
             if (IsPinned(hwnd) || state.Workspace == targetWorkspace)
             {
                 if (_hiddenWindows.Remove(hwnd))
-                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+                    ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
             }
             else
             {
@@ -931,7 +1035,7 @@ public sealed class WorkspaceEngine
 
             CacheWindowIdentity(hwnd);
             if (_hiddenWindows.Add(hwnd))
-                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+                ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
         }
 
         SyncHiddenJournal();
@@ -949,7 +1053,7 @@ public sealed class WorkspaceEngine
             && NativeMethods.IsWindowVisible(lastHwnd)
             && !NativeMethods.IsIconic(lastHwnd))
         {
-            NativeMethods.SetForegroundWindow(lastHwnd);
+            SetForegroundInternal(lastHwnd);
             return;
         }
 
@@ -963,7 +1067,7 @@ public sealed class WorkspaceEngine
             .FirstOrDefault();
 
         if (fallback != IntPtr.Zero)
-            NativeMethods.SetForegroundWindow(fallback);
+            SetForegroundInternal(fallback);
     }
 
     private static void MoveWindowIntoMonitorWorkArea(IntPtr hwnd, MonitorState target)
@@ -979,11 +1083,15 @@ public sealed class WorkspaceEngine
         NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
     }
 
-    private void CaptureVisibleWindows()
+    private void CaptureVisibleWindows(IntPtr excludeHwnd = default)
     {
         foreach (var (hwnd, mon) in _tracker.GetVisibleManageableWindows(_ignoredProcesses))
         {
-            if (IsMonitorDisabled(mon))
+            if (hwnd == excludeHwnd || IsMonitorDisabled(mon))
+                continue;
+
+            // Never clobber a hidden window that just unhid externally before event routing finished
+            if (_hiddenWindows.Contains(hwnd))
                 continue;
 
             _activeWorkspacePerMonitor.TryAdd(mon, 1);
@@ -991,7 +1099,6 @@ public sealed class WorkspaceEngine
             _windowMap[hwnd] = (mon, currentWs);
             if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
                 _lastKnownRects[hwnd] = rect;
-            _hiddenWindows.Remove(hwnd);
         }
     }
 
@@ -1003,6 +1110,8 @@ public sealed class WorkspaceEngine
             _windowMap.Remove(hwnd);
             _lastKnownRects.Remove(hwnd);
             _windowIdentityCache.Remove(hwnd);
+            _handledAssignedWindows.Remove(hwnd);
+            _recentInternalOps.Remove(hwnd);
             if (_hiddenWindows.Remove(hwnd))
                 hiddenChanged = true;
             _manualPinnedWindows.Remove(hwnd);
@@ -1011,6 +1120,271 @@ public sealed class WorkspaceEngine
         if (hiddenChanged)
             SyncHiddenJournal();
     }
+
+
+    /// <summary>
+    /// Handles real-time Win32 window show / uncloak / foreground events:
+    /// 1) If an already-tracked hidden window wakes up externally (e.g. re-opened from Start Menu,
+    ///    taskbar, tray, or notification), switches to the workspace where that app lives instead
+    ///    of pulling it into the current workspace.
+    /// 2) If a newly opened window belongs to an app pinned to a workspace rule, routes it to its
+    ///    assigned monitor & workspace (switching there automatically or sending silently per rule).
+    /// Returns: (Handled, NeedsDelayedRetry)
+    /// </summary>
+    public (bool Handled, bool NeedsDelayedRetry) HandleExternalWindowEvent(IntPtr hwnd, uint eventType)
+    {
+        if (hwnd == IntPtr.Zero || _internalOpDepth > 0 || !NativeMethods.IsWindow(hwnd))
+            return (false, false);
+
+        if (IsRecentInternalOp(hwnd))
+            return (false, false);
+
+        // Remember last real manageable foreground app so tray menu actions work even after taskbar takes focus
+        if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND && _tracker.IsManageable(hwnd, _ignoredProcesses))
+        {
+            _lastKnownForegroundWindow = hwnd;
+        }
+
+        // PATH A: An already-tracked hidden window was externally unhidden or focused (e.g. Start Menu re-launch of Spotify/Discord/Chrome)
+        if (_hiddenWindows.Contains(hwnd) && _windowMap.TryGetValue(hwnd, out var mapped))
+        {
+            bool externallyActivated = NativeMethods.IsWindowVisible(hwnd) || NativeMethods.GetForegroundWindow() == hwnd;
+            if (!externallyActivated)
+                return (false, false);
+
+            _hiddenWindows.Remove(hwnd);
+
+            if (IsMonitorDisabled(mapped.Monitor))
+            {
+                SyncHiddenJournal();
+                return (false, false);
+            }
+
+            SyncMonitors();
+            int targetWs = Math.Clamp(mapped.Workspace, 1, WorkspaceCount);
+            IntPtr targetMon = mapped.Monitor;
+
+            // If this app also has a workspace rule with a specific monitor, ensure it stays on that monitor
+            string? proc = WindowTracker.GetProcessName(hwnd);
+            if (!string.IsNullOrEmpty(proc) && _workspaceAppRules.TryGetValue(proc, out var existingRule))
+            {
+                if (!string.IsNullOrWhiteSpace(existingRule.MonitorDeviceName))
+                {
+                    var ruleMon = _monitors.Monitors.FirstOrDefault(m =>
+                        m.DeviceName.Equals(existingRule.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)
+                        && !_disabledMonitors.Contains(m.DeviceName));
+                    if (ruleMon is not null && ruleMon.Handle != targetMon)
+                    {
+                        targetMon = ruleMon.Handle;
+                        RelocateWindowToMonitor(hwnd, ruleMon);
+                        _windowMap[hwnd] = (targetMon, targetWs);
+                    }
+                }
+            }
+
+            _lastFocusedPerWorkspace[(targetMon, targetWs)] = hwnd;
+
+            int activeWs = GetActiveWorkspace(targetMon);
+            if (activeWs != targetWs)
+            {
+                SwitchWorkspaceOnMonitorInternal(targetMon, targetWs, forceNotify: false, excludeFromCaptureHwnd: hwnd);
+            }
+
+            if (NativeMethods.IsIconic(hwnd))
+                ShowWindowInternal(hwnd, NativeMethods.SW_RESTORE);
+            else if (!NativeMethods.IsWindowVisible(hwnd))
+                ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
+
+            SetForegroundInternal(hwnd);
+            SyncHiddenJournal();
+            return (true, false);
+        }
+
+        // PATH B: Newly opened window matching a Workspace App Rule
+        if (_workspaceAppRules.Count == 0)
+            return (false, false);
+
+        if (_windowMap.ContainsKey(hwnd) || _handledAssignedWindows.Contains(hwnd))
+            return (false, false);
+
+        if (!_tracker.IsManageable(hwnd, _ignoredProcesses))
+        {
+            // Electron/Chromium/WPF windows frequently fire EVENT_OBJECT_SHOW a few ms before setting their window title.
+            // Signal caller to re-check once after a brief delay if the window is otherwise visible & unowned.
+            if (eventType is NativeMethods.EVENT_OBJECT_SHOW or NativeMethods.EVENT_OBJECT_UNCLOAKED
+                && NativeMethods.IsWindowVisible(hwnd)
+                && NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) == IntPtr.Zero
+                && NativeMethods.GetWindowTextLength(hwnd) == 0)
+            {
+                long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+                if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) == 0)
+                    return (false, true);
+            }
+
+            return (false, false);
+        }
+
+        if (IsPinned(hwnd))
+            return (false, false);
+
+        string? procName = WindowTracker.GetProcessName(hwnd);
+        if (string.IsNullOrEmpty(procName) || !_workspaceAppRules.TryGetValue(procName, out var rule))
+            return (false, false);
+
+        _handledAssignedWindows.Add(hwnd);
+        SyncMonitors();
+
+        IntPtr openedMonHandle = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        MonitorState? targetMonState = null;
+
+        if (!string.IsNullOrWhiteSpace(rule.MonitorDeviceName))
+        {
+            targetMonState = _monitors.Monitors.FirstOrDefault(m =>
+                m.DeviceName.Equals(rule.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)
+                && !_disabledMonitors.Contains(m.DeviceName));
+        }
+
+        targetMonState ??= _monitors.GetMonitorByHandle(openedMonHandle);
+        if (targetMonState is null || _disabledMonitors.Contains(targetMonState.DeviceName))
+            return (false, false);
+
+        if (targetMonState.Handle != openedMonHandle)
+            RelocateWindowToMonitor(hwnd, targetMonState);
+
+        int assignedWs = Math.Clamp(rule.Workspace, 1, WorkspaceCount);
+        _activeWorkspacePerMonitor.TryAdd(targetMonState.Handle, 1);
+
+        if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+            _lastKnownRects[hwnd] = rect;
+
+        _windowMap[hwnd] = (targetMonState.Handle, assignedWs);
+        _lastFocusedPerWorkspace[(targetMonState.Handle, assignedWs)] = hwnd;
+
+        int currentWs = _activeWorkspacePerMonitor[targetMonState.Handle];
+        if (currentWs != assignedWs)
+        {
+            if (rule.SwitchToWorkspace)
+            {
+                SwitchWorkspaceOnMonitorInternal(targetMonState.Handle, assignedWs, forceNotify: false, excludeFromCaptureHwnd: hwnd);
+
+                if (NativeMethods.IsIconic(hwnd))
+                    ShowWindowInternal(hwnd, NativeMethods.SW_RESTORE);
+                else if (!NativeMethods.IsWindowVisible(hwnd))
+                    ShowWindowInternal(hwnd, NativeMethods.SW_SHOWNA);
+
+                SetForegroundInternal(hwnd);
+                SyncHiddenJournal();
+            }
+            else
+            {
+                CacheWindowIdentity(hwnd);
+                if (_hiddenWindows.Add(hwnd))
+                    ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+
+                SyncHiddenJournal();
+                RestoreFocusForWorkspace(targetMonState.Handle, currentWs);
+            }
+        }
+        else
+        {
+            MarkInternalWindowOp(hwnd);
+        }
+
+        return (true, false);
+    }
+
+    public (string ProcessName, string Title, string MonitorDeviceName, int Workspace)? GetActiveAppForWorkspaceBinding()
+    {
+        IntPtr hwnd = NativeMethods.GetForegroundWindow();
+        if (hwnd == IntPtr.Zero || !_tracker.IsManageable(hwnd, _ignoredProcesses))
+        {
+            if (_lastKnownForegroundWindow != IntPtr.Zero
+                && NativeMethods.IsWindow(_lastKnownForegroundWindow)
+                && _tracker.IsManageable(_lastKnownForegroundWindow, _ignoredProcesses))
+            {
+                hwnd = _lastKnownForegroundWindow;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        string? proc = WindowTracker.GetProcessName(hwnd);
+        if (string.IsNullOrWhiteSpace(proc))
+            return null;
+
+        SyncMonitors();
+        IntPtr monHandle = _windowMap.TryGetValue(hwnd, out var mapped)
+            ? mapped.Monitor
+            : NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+
+        var mon = _monitors.GetMonitorByHandle(monHandle);
+        if (mon is null || _disabledMonitors.Contains(mon.DeviceName))
+            return null;
+
+        int ws = _windowMap.TryGetValue(hwnd, out var wsState)
+            ? Math.Clamp(wsState.Workspace, 1, WorkspaceCount)
+            : GetActiveWorkspace(monHandle);
+
+        return (NormalizeProcName(proc), WindowTracker.GetWindowTitle(hwnd), mon.DeviceName, ws);
+    }
+
+    private void RelocateWindowToMonitor(IntPtr hwnd, MonitorState target)
+    {
+        bool wasMaximized = NativeMethods.IsZoomed(hwnd);
+        MarkInternalWindowOp(hwnd);
+        if (wasMaximized)
+            ShowWindowInternal(hwnd, NativeMethods.SW_RESTORE);
+
+        MoveWindowIntoMonitorWorkArea(hwnd, target);
+
+        if (wasMaximized)
+            ShowWindowInternal(hwnd, NativeMethods.SW_MAXIMIZE);
+    }
+
+    private void ShowWindowInternal(IntPtr hwnd, int cmd)
+    {
+        MarkInternalWindowOp(hwnd);
+        _internalOpDepth++;
+        try
+        {
+            NativeMethods.ShowWindow(hwnd, cmd);
+        }
+        finally
+        {
+            _internalOpDepth--;
+        }
+    }
+
+    private void SetForegroundInternal(IntPtr hwnd)
+    {
+        MarkInternalWindowOp(hwnd);
+        _internalOpDepth++;
+        try
+        {
+            NativeMethods.SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            _internalOpDepth--;
+        }
+    }
+
+    private void MarkInternalWindowOp(IntPtr hwnd)
+    {
+        long now = Environment.TickCount64;
+        _recentInternalOps[hwnd] = now;
+
+        if (_recentInternalOps.Count > 64)
+        {
+            foreach (var stale in _recentInternalOps.Where(kv => now - kv.Value > 1500).Select(kv => kv.Key).ToList())
+                _recentInternalOps.Remove(stale);
+        }
+    }
+
+    private bool IsRecentInternalOp(IntPtr hwnd) =>
+        _recentInternalOps.TryGetValue(hwnd, out long stamp) && (Environment.TickCount64 - stamp) < 400;
 
     private void CacheWindowIdentity(IntPtr hwnd)
     {

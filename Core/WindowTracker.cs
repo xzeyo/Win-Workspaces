@@ -83,12 +83,46 @@ public sealed class WindowTracker
             NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
             if (pid == 0) return null;
             using var proc = Process.GetProcessById((int)pid);
-            return proc.ProcessName;
+            string name = proc.ProcessName;
+
+            // For UWP / Microsoft Store apps hosted inside ApplicationFrameHost, resolve the actual packaged app process
+            if (name.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+            {
+                string? realChildProc = ResolveUwpChildProcessName(hWnd, pid);
+                if (!string.IsNullOrWhiteSpace(realChildProc))
+                    return realChildProc;
+            }
+
+            return name;
         }
         catch
         {
             return null;
         }
+    }
+
+    private static string? ResolveUwpChildProcessName(IntPtr parentHwnd, uint hostPid)
+    {
+        string? resolved = null;
+        NativeMethods.EnumChildWindows(parentHwnd, (child, _) =>
+        {
+            NativeMethods.GetWindowThreadProcessId(child, out uint childPid);
+            if (childPid != 0 && childPid != hostPid)
+            {
+                try
+                {
+                    using var childProc = Process.GetProcessById((int)childPid);
+                    if (!string.IsNullOrWhiteSpace(childProc.ProcessName))
+                    {
+                        resolved = childProc.ProcessName;
+                        return false;
+                    }
+                }
+                catch { }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return resolved;
     }
 
     public static string GetWindowTitle(IntPtr hWnd)

@@ -19,6 +19,7 @@ public partial class App : System.Windows.Application
     private WindowTracker _tracker = null!;
     private WorkspaceEngine _engine = null!;
     private HotkeyManager _hotkeys = null!;
+    private WindowEventWatcher _windowWatcher = null!;
     private Forms.NotifyIcon _trayIcon = null!;
     private Forms.ContextMenuStrip _trayMenu = null!;
     private Forms.ToolStripMenuItem? _updateMenuItem;
@@ -65,6 +66,8 @@ public partial class App : System.Windows.Application
         _tracker = new WindowTracker();
         _engine = new WorkspaceEngine(_monitors, _tracker, _journal);
         _hotkeys = new HotkeyManager();
+        _windowWatcher = new WindowEventWatcher();
+        _windowWatcher.WindowEvent += OnExternalWindowEvent;
 
         ThemeManager.ApplyToApplicationResources(_config.Current.Theme);
 
@@ -153,6 +156,64 @@ public partial class App : System.Windows.Application
             _instanceMutex.Dispose();
             _instanceMutex = null;
         }
+    }
+
+    private void OnExternalWindowEvent(IntPtr hwnd, uint eventType)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            var (handled, needsRetry) = _engine.HandleExternalWindowEvent(hwnd, eventType);
+            if (handled)
+            {
+                ScheduleSessionSave();
+                return;
+            }
+
+            if (needsRetry)
+            {
+                _ = RetryExternalWindowEventAsync(hwnd, eventType);
+            }
+        });
+    }
+
+    private async Task RetryExternalWindowEventAsync(IntPtr hwnd, uint eventType)
+    {
+        await Task.Delay(120);
+        await Dispatcher.InvokeAsync(() =>
+        {
+            var (handled, _) = _engine.HandleExternalWindowEvent(hwnd, eventType);
+            if (handled)
+                ScheduleSessionSave();
+        });
+    }
+
+    private void BindActiveAppToCurrentWorkspace()
+    {
+        var active = _engine.GetActiveAppForWorkspaceBinding();
+        if (active is null)
+        {
+            _trayIcon.ShowBalloonTip(1800, "Workspaces", "Focus an app window first to pin it to a workspace.", Forms.ToolTipIcon.Info);
+            return;
+        }
+
+        var (procName, _, monDevice, ws) = active.Value;
+        var rules = _config.Current.Rules.WorkspaceApps;
+        rules.RemoveAll(r => r.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase));
+        rules.Add(new AppWorkspaceRule
+        {
+            ProcessName = procName,
+            Workspace = ws,
+            MonitorDeviceName = monDevice,
+            SwitchToWorkspace = true
+        });
+
+        _config.Save(_config.Current, notify: false);
+        ApplyConfiguration(_config.Current);
+        _trayIcon.ShowBalloonTip(
+            2200,
+            "Workspaces",
+            $"Pinned {procName} to Workspace {ws}. Opening it will automatically switch to Workspace {ws}.",
+            Forms.ToolTipIcon.Info);
     }
 
     private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e) => OnDisplaySettingsChanged();
@@ -560,6 +621,7 @@ public partial class App : System.Windows.Application
 
         _trayMenu.Items.Add("Workspace Overview", null, (_, _) => ToggleOverview());
         _trayMenu.Items.Add("Pin / Unpin Active Window", null, (_, _) => TogglePin());
+        _trayMenu.Items.Add("Pin Active App to This Workspace", null, (_, _) => BindActiveAppToCurrentWorkspace());
         _trayMenu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         _trayMenu.Items.Add("Toggle Independent / Global", null, (_, _) => ToggleMode());
         _trayMenu.Items.Add("Save Session Now", null, (_, _) => SaveSessionManual());
@@ -596,6 +658,7 @@ public partial class App : System.Windows.Application
 
             _engine.RestoreAllWindows();
         }
+        _windowWatcher?.Dispose();
         _hotkeys?.Dispose();
         _config?.Dispose();
         foreach (var osd in _osdByMonitor.Values)

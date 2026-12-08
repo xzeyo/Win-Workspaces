@@ -18,7 +18,7 @@ Windows' built-in Virtual Desktops switch all monitors at once. **Workspaces** l
 * **Hardware-Accelerated Dual-Frame GPU Animations:** Reusable Direct3D transition overlays using fast Win32 `BitBlt` + `WDA_EXCLUDEFROMCAPTURE` at native monitor VSync (`60`–`600` ms), supporting 10 styles (`Slide`, `SlideVertical`, `SlideAuto`, `Parallax`, `Deck`, `Spring`, `Wipe`, `SlideZoom`, `Zoom`, `Fade`) plus `None` for instant switching.
 * **Fluent Settings UI & Real Blur:** Frameless multi-tab Settings window (`General`, `Appearance`, `Animations`, `OSD & Bar`, `Monitors`, `Keybinds`, `App Rules`, `Updates`) with Windows 11 Acrylic / Mica / Mica Alt / Solid backdrops, backdrop tint strength and overlay opacity sliders, and a themed system tray menu.
 * **16 Curated Themes + Custom Theme Builder:** `Midnight`, `CatppuccinMocha`, `CatppuccinLatte`, `TokyoNight`, `Nord`, `Dracula`, `RosePine`, `Everforest`, `GruvboxDark`, `OneDark`, `GitHubDark`, `SolarizedDark`, `Kanagawa`, `Synthwave84`, `Monochrome`, and `Light`, plus a **Custom** theme (`Base`, `Canvas`, `Text`, `Accent`) with live preview.
-* **Pinned Windows & App Rules:** Pin any window across all workspaces (`Alt + P`) or configure `PinnedProcesses` and `IgnoredProcesses` in Settings (including quick-add chips for currently running apps) or `config.json`.
+* **App-to-Workspace Pinning & App Rules:** Pin apps to a specific workspace (and optional monitor) under **Settings → App Rules** or via **Tray → Pin Active App to This Workspace** so launching or re-opening them from Start Menu/taskbar automatically switches to their workspace. Also supports pinning individual windows across all workspaces (`Alt + P`) and configuring `PinnedProcesses` / `IgnoredProcesses`.
 * **Session Save & Auto-Restore:** Debounced background saving to `session.json` restores window-to-workspace assignments on startup (toggleable in Settings, plus manual snapshot from the tray menu).
 * **In-App GitHub Releases Updater:** Automatically detects whether you are running the **Portable** or **Installed (Setup)** edition, checks GitHub Releases on startup or on demand, shows release notes and download progress, verifies the binary, and updates + relaunches seamlessly.
 * **Crash-Safe & Hot-Plug Ready:** Single-instance guard, **disk-journaled hidden-window crash recovery (`hidden-journal.json`)** that rescues hidden apps even after a hard process kill, automatic window restoration on exit/crash, monitor disconnect rescue, and per-workspace focus restoration.
@@ -127,7 +127,15 @@ Settings are stored at `%AppData%\Workspaces\config.json` with **live hot-reload
   },
   "Rules": {
     "IgnoredProcesses": [],
-    "PinnedProcesses": []
+    "PinnedProcesses": [],
+    "WorkspaceApps": [
+      {
+        "ProcessName": "Spotify",
+        "Workspace": 4,
+        "MonitorDeviceName": "",
+        "SwitchToWorkspace": true
+      }
+    ]
   },
   "Updates": {
     "CheckOnStartup": true,

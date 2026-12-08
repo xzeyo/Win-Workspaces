@@ -58,6 +58,31 @@ public sealed class AppConfig
 
         Rules.IgnoredProcesses ??= [];
         Rules.PinnedProcesses ??= [];
+        Rules.WorkspaceApps ??= [];
+
+        var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalizedApps = new List<AppWorkspaceRule>();
+        foreach (var rule in Rules.WorkspaceApps)
+        {
+            if (rule is null || string.IsNullOrWhiteSpace(rule.ProcessName))
+                continue;
+
+            string proc = rule.ProcessName.Trim();
+            if (proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                proc = proc[..^4];
+
+            if (string.IsNullOrWhiteSpace(proc) || !seenApps.Add(proc))
+                continue;
+
+            normalizedApps.Add(new AppWorkspaceRule
+            {
+                ProcessName = proc,
+                Workspace = Math.Clamp(rule.Workspace, 1, WorkspaceCount),
+                MonitorDeviceName = rule.MonitorDeviceName?.Trim() ?? string.Empty,
+                SwitchToWorkspace = rule.SwitchToWorkspace
+            });
+        }
+        Rules.WorkspaceApps = normalizedApps;
     }
 }
 
@@ -86,10 +111,19 @@ public sealed class CustomThemeConfig
     public string Accent { get; set; } = "#4F8CFF"; // accent
 }
 
+public sealed class AppWorkspaceRule
+{
+    public string ProcessName { get; set; } = string.Empty;
+    public int Workspace { get; set; } = 1;
+    public string MonitorDeviceName { get; set; } = string.Empty; // Empty = any/current monitor
+    public bool SwitchToWorkspace { get; set; } = true; // True = switch to workspace when app opens; False = send silently
+}
+
 public sealed class WindowRulesConfig
 {
     public List<string> IgnoredProcesses { get; set; } = [];
     public List<string> PinnedProcesses { get; set; } = [];
+    public List<AppWorkspaceRule> WorkspaceApps { get; set; } = [];
 }
 
 public sealed class UpdateConfig
