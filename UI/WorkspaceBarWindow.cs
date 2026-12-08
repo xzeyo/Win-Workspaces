@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
+using WpfPath = System.Windows.Shapes.Path;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
@@ -18,6 +19,7 @@ public sealed class WorkspaceBarWindow : Window
     private readonly Action<IntPtr, int> _onSelectWorkspace;
     private readonly Action<IntPtr> _onOpenOverview;
     private readonly Action _onOpenSettings;
+    private readonly Action<IntPtr>? _onToggleScratchpad;
     private readonly Func<IntPtr, int, SingleWorkspacePreviewData?>? _onGetWorkspacePreview;
 
     private readonly DispatcherTimer _hoverPollTimer;
@@ -27,6 +29,13 @@ public sealed class WorkspaceBarWindow : Window
 
     private readonly List<Border> _pillBorders = [];
     private readonly List<TextBlock> _pillLabels = [];
+    private Border? _scratchpadBtn;
+    private WpfPath? _scratchpadIcon;
+    private TextBlock? _scratchpadCountText;
+    private bool _scratchpadEnabled;
+    private bool _scratchpadOpen;
+    private int _scratchpadCount;
+    private bool _scratchpadHovered;
 
     private WorkspaceHoverPreviewWindow? _hoverPreview;
     private int? _pendingPreviewWs;
@@ -58,7 +67,11 @@ public sealed class WorkspaceBarWindow : Window
         Action<IntPtr, int> onSelectWorkspace,
         Action<IntPtr> onOpenOverview,
         Action onOpenSettings,
-        Func<IntPtr, int, SingleWorkspacePreviewData?>? onGetWorkspacePreview = null)
+        Func<IntPtr, int, SingleWorkspacePreviewData?>? onGetWorkspacePreview = null,
+        Action<IntPtr>? onToggleScratchpad = null,
+        bool scratchpadEnabled = false,
+        bool scratchpadOpen = false,
+        int scratchpadCount = 0)
     {
         _monitor = monitor;
         _activeWorkspace = activeWorkspace;
@@ -73,6 +86,10 @@ public sealed class WorkspaceBarWindow : Window
         _onOpenOverview = onOpenOverview;
         _onOpenSettings = onOpenSettings;
         _onGetWorkspacePreview = onGetWorkspacePreview;
+        _onToggleScratchpad = onToggleScratchpad;
+        _scratchpadEnabled = scratchpadEnabled;
+        _scratchpadOpen = scratchpadOpen;
+        _scratchpadCount = scratchpadCount;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -176,6 +193,74 @@ public sealed class WorkspaceBarWindow : Window
             UpdatePillStylesInPlace();
         else
             RebuildPills();
+    }
+
+
+    public void UpdateScratchpadBadge(bool enabledForMonitor, bool isOpen, int count)
+    {
+        bool visibilityChanged = _scratchpadEnabled != enabledForMonitor;
+        bool countPresenceChanged = (_scratchpadCount > 0) != (count > 0);
+        _scratchpadEnabled = enabledForMonitor;
+        _scratchpadOpen = isOpen;
+        _scratchpadCount = Math.Max(0, count);
+
+        if (_scratchpadBtn is null)
+        {
+            RebuildPills();
+            Reposition();
+            return;
+        }
+
+        UpdateScratchpadButtonVisuals();
+        if (visibilityChanged || countPresenceChanged)
+            Reposition();
+    }
+
+    private void UpdateScratchpadButtonVisuals()
+    {
+        if (_scratchpadBtn is null || _scratchpadIcon is null || _scratchpadCountText is null)
+            return;
+
+        if (!_scratchpadEnabled || _onToggleScratchpad is null)
+        {
+            _scratchpadBtn.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _scratchpadBtn.Visibility = Visibility.Visible;
+        _scratchpadBtn.Background = _scratchpadOpen
+            ? ThemePalette.Brush(_theme.Accent)
+            : (_scratchpadHovered
+                ? ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 75))
+                : ThemePalette.Brush(_theme.PillInactive));
+
+        var fgBrush = _scratchpadOpen
+            ? ThemePalette.Brush(_theme.AccentText)
+            : (_scratchpadCount > 0 ? ThemePalette.Brush(_theme.TextPrimary) : ThemePalette.Brush(_theme.TextSecondary));
+
+        _scratchpadIcon.Stroke = fgBrush;
+        _scratchpadCountText.Foreground = fgBrush;
+
+        if (_scratchpadCount > 0)
+        {
+            _scratchpadCountText.Text = _scratchpadCount.ToString();
+            _scratchpadCountText.Visibility = Visibility.Visible;
+            _scratchpadBtn.Padding = new Thickness(6.5, 0, 6.5, 0);
+            _scratchpadBtn.MinWidth = 34;
+        }
+        else
+        {
+            _scratchpadCountText.Text = string.Empty;
+            _scratchpadCountText.Visibility = Visibility.Collapsed;
+            _scratchpadBtn.Padding = new Thickness(0);
+            _scratchpadBtn.MinWidth = 26;
+        }
+
+        _scratchpadBtn.ToolTip = _scratchpadOpen
+            ? $"Scratchpad: Open ({_scratchpadCount} {(_scratchpadCount == 1 ? "app" : "apps")}) · Click to hide"
+            : (_scratchpadCount > 0
+                ? $"Scratchpad: {_scratchpadCount} {(_scratchpadCount == 1 ? "app" : "apps")} · Click to open"
+                : "Scratchpad: Empty · Use Send/Remove hotkey to stash apps");
     }
 
     public void UpdateState(
@@ -549,6 +634,52 @@ public sealed class WorkspaceBarWindow : Window
             _onOpenOverview(_monitor.Handle);
         };
         _pillsPanel.Children.Add(overviewBtn);
+
+        _scratchpadIcon = VectorIcons.Create(VectorIcons.Scratchpad, ThemePalette.Brush(_theme.TextSecondary), size: 12, strokeThickness: 1.5);
+        _scratchpadCountText = new TextBlock
+        {
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(4, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var spRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _scratchpadIcon, _scratchpadCountText }
+        };
+
+        _scratchpadBtn = new Border
+        {
+            Height = 24,
+            MinWidth = 26,
+            Margin = new Thickness(4, 0, 0, 0),
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
+            Cursor = Cursors.Hand,
+            Child = spRow
+        };
+        _scratchpadBtn.MouseEnter += (_, _) =>
+        {
+            _scratchpadHovered = true;
+            ScheduleHideHoverPreview();
+            UpdateScratchpadButtonVisuals();
+        };
+        _scratchpadBtn.MouseLeave += (_, _) =>
+        {
+            _scratchpadHovered = false;
+            UpdateScratchpadButtonVisuals();
+        };
+        _scratchpadBtn.MouseLeftButtonUp += (_, _) =>
+        {
+            HideHoverPreviewImmediately();
+            _onToggleScratchpad?.Invoke(_monitor.Handle);
+        };
+
+        UpdateScratchpadButtonVisuals();
+        _pillsPanel.Children.Add(_scratchpadBtn);
     }
 
     private void SetNoActivateStyle()

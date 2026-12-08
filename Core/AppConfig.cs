@@ -101,6 +101,7 @@ public sealed class AppConfig
             ActiveMonitorDimOpacity = Scratchpad.ActiveMonitorDimOpacity,
             DimOtherMonitors = Scratchpad.DimOtherMonitors,
             OtherMonitorsDimOpacity = Scratchpad.OtherMonitorsDimOpacity,
+            BlockBackgroundInteraction = Scratchpad.BlockBackgroundInteraction,
             DisabledMonitors = [.. Scratchpad.DisabledMonitors]
         },
         Updates = new UpdateConfig
@@ -234,5 +235,6 @@ public sealed class ScratchpadConfig
     public int ActiveMonitorDimOpacity { get; set; } = 35;
     public bool DimOtherMonitors { get; set; } = false;
     public int OtherMonitorsDimOpacity { get; set; } = 55;
+    public bool BlockBackgroundInteraction { get; set; } = false;
     public List<string> DisabledMonitors { get; set; } = [];
 }

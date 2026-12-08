@@ -164,6 +164,7 @@ public sealed class SettingsWindow : Window
 
     // Scratchpad tab controls
     private readonly ToggleButton _scratchpadEnabledToggle;
+    private readonly ToggleButton _scratchpadBlockBgToggle;
     private readonly Slider _scratchpadWindowOpacitySlider;
     private readonly TextBlock _scratchpadWindowOpacityBadgeText;
     private readonly Border _scratchpadWindowOpacityBadge;
@@ -447,6 +448,7 @@ public sealed class SettingsWindow : Window
 
         // Scratchpad controls
         _scratchpadEnabledToggle = CreateToggleSwitch(cfg.Scratchpad.Enabled);
+        _scratchpadBlockBgToggle = CreateToggleSwitch(cfg.Scratchpad.BlockBackgroundInteraction);
 
         _scratchpadWindowOpacitySlider = new Slider
         {
@@ -1418,11 +1420,16 @@ public sealed class SettingsWindow : Window
 
         scratchpadPage.Children.Add(CreateSettingCard(
             "Scratchpad Scope",
-            "Independent keeps a separate scratchpad per monitor; Global shares one pool and summons it only on your active monitor.",
+            "Independent keeps a separate scratchpad per monitor; Global treats all enabled monitors as one extended scratchpad (apps stay on their own monitors).",
             CreateSegmentedControl(
-                [(ScratchpadMode.Independent, "Independent"), (ScratchpadMode.Global, "Global (Active Monitor)")],
+                [(ScratchpadMode.Independent, "Independent"), (ScratchpadMode.Global, "Global (Extended)")],
                 _scratchpadModePills,
                 v => { _selectedScratchpadMode = v; UpdateAllSelectorsVisuals(); })));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Block Background App Interaction",
+            "Disable mouse clicks and focus on non-scratchpad apps while the scratchpad is open (keeps taskbar and Workspaces controls accessible).",
+            _scratchpadBlockBgToggle));
 
         var spWinOpacityRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         spWinOpacityRow.Children.Add(_scratchpadWindowOpacitySlider);
@@ -3195,6 +3202,7 @@ public sealed class SettingsWindow : Window
                 ActiveMonitorDimOpacity = (int)Math.Round(_scratchpadActiveDimSlider.Value),
                 DimOtherMonitors = _scratchpadDimOthersToggle.IsChecked ?? false,
                 OtherMonitorsDimOpacity = (int)Math.Round(_scratchpadOthersDimSlider.Value),
+                BlockBackgroundInteraction = _scratchpadBlockBgToggle.IsChecked ?? false,
                 DisabledMonitors = disabledScratchpadMonitors
             },
             Updates = new UpdateConfig
@@ -3265,6 +3273,7 @@ public sealed class SettingsWindow : Window
         _scratchpadActiveDimSlider.Value = def.Scratchpad.ActiveMonitorDimOpacity;
         _scratchpadDimOthersToggle.IsChecked = def.Scratchpad.DimOtherMonitors;
         _scratchpadOthersDimSlider.Value = def.Scratchpad.OtherMonitorsDimOpacity;
+        _scratchpadBlockBgToggle.IsChecked = def.Scratchpad.BlockBackgroundInteraction;
         _toggleScratchpadBox.Text = def.Keybinds.ToggleScratchpad;
         _moveScratchpadBox.Text = def.Keybinds.MoveToScratchpad;
         SelectComboValue(_switchModCombo, def.Keybinds.SwitchModifier);

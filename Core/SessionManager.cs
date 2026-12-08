@@ -10,6 +10,7 @@ public sealed class SavedWindowEntry
     public string MonitorDeviceName { get; set; } = string.Empty;
     public int Workspace { get; set; } = 1;
     public bool IsPinned { get; set; }
+    public bool IsScratchpad { get; set; }
 }
 
 public sealed class SessionState
