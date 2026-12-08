@@ -28,6 +28,75 @@ public sealed class AppConfig
     public WindowRulesConfig Rules { get; set; } = new();
     public UpdateConfig Updates { get; set; } = new();
 
+
+    public AppConfig Clone() => new()
+    {
+        Mode = Mode,
+        TargetMode = TargetMode,
+        WorkspaceCount = WorkspaceCount,
+        WrapAround = WrapAround,
+        Theme = Theme,
+        Backdrop = Backdrop,
+        PanelOpacity = PanelOpacity,
+        ScrimOpacity = ScrimOpacity,
+        WindowOpacity = WindowOpacity,
+        CustomTheme = new CustomThemeConfig
+        {
+            Base = CustomTheme.Base,
+            Canvas = CustomTheme.Canvas,
+            Text = CustomTheme.Text,
+            Accent = CustomTheme.Accent
+        },
+        ShowOsd = ShowOsd,
+        OsdPosition = OsdPosition,
+        OsdOrientation = OsdOrientation,
+        ShowPersistentBar = ShowPersistentBar,
+        AutoHidePersistentBar = AutoHidePersistentBar,
+        ShowBarHoverPreview = ShowBarHoverPreview,
+        PersistentBarPosition = PersistentBarPosition,
+        AnimationStyle = AnimationStyle,
+        AnimationDurationMs = AnimationDurationMs,
+        StartWithWindows = StartWithWindows,
+        SaveAndRestoreSession = SaveAndRestoreSession,
+        DisabledMonitors = [.. DisabledMonitors],
+        Keybinds = new KeybindConfig
+        {
+            SwitchModifier = Keybinds.SwitchModifier,
+            MoveModifier = Keybinds.MoveModifier,
+            SwapModifier = Keybinds.SwapModifier,
+            SwapNextWorkspace = Keybinds.SwapNextWorkspace,
+            SwapPrevWorkspace = Keybinds.SwapPrevWorkspace,
+            NextWorkspace = Keybinds.NextWorkspace,
+            PrevWorkspace = Keybinds.PrevWorkspace,
+            MoveToNextMonitor = Keybinds.MoveToNextMonitor,
+            MoveToPrevMonitor = Keybinds.MoveToPrevMonitor,
+            TogglePin = Keybinds.TogglePin,
+            Overview = Keybinds.Overview,
+            ToggleMode = Keybinds.ToggleMode,
+            RestoreAll = Keybinds.RestoreAll
+        },
+        Rules = new WindowRulesConfig
+        {
+            IgnoredProcesses = [.. Rules.IgnoredProcesses],
+            PinnedProcesses = [.. Rules.PinnedProcesses],
+            WorkspaceApps = Rules.WorkspaceApps
+                .Select(r => new AppWorkspaceRule
+                {
+                    ProcessName = r.ProcessName,
+                    Workspace = r.Workspace,
+                    MonitorDeviceName = r.MonitorDeviceName,
+                    SwitchToWorkspace = r.SwitchToWorkspace
+                })
+                .ToList()
+        },
+        Updates = new UpdateConfig
+        {
+            CheckOnStartup = Updates.CheckOnStartup,
+            IncludePrereleases = Updates.IncludePrereleases,
+            Repository = Updates.Repository
+        }
+    };
+
     public void Normalize()
     {
         WorkspaceCount = Math.Clamp(WorkspaceCount, 2, 9);

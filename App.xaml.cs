@@ -75,7 +75,7 @@ public partial class App : System.Windows.Application
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
         _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
-        _config.ConfigChanged += cfg => Dispatcher.Invoke(() => ApplyConfiguration(cfg));
+        _config.ConfigChanged += cfg => Dispatcher.Invoke(() => { ApplyConfiguration(cfg); _settingsWindow?.RefreshRulesFromConfig(); });
 
         AppDomain.CurrentDomain.UnhandledException += (_, _) => _engine.RestoreAllWindows();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => _engine.RestoreAllWindows();
@@ -209,6 +209,7 @@ public partial class App : System.Windows.Application
 
         _config.Save(_config.Current, notify: false);
         ApplyConfiguration(_config.Current);
+        _settingsWindow?.RefreshRulesFromConfig();
         _trayIcon.ShowBalloonTip(
             2200,
             "Workspaces",

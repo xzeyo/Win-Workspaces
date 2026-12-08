@@ -11,6 +11,7 @@ using WpfPath = System.Windows.Shapes.Path;
 using WpfShape = System.Windows.Shapes.Shape;
 using WinForms = System.Windows.Forms;
 using System.Windows.Shell;
+using System.Windows.Threading;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
@@ -181,14 +182,18 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox _ruleMonitorCombo;
     private readonly ToggleButton _ruleSwitchToggle;
     private readonly Button _addWorkspaceRuleBtn;
+    private readonly Button _cancelEditRuleBtn;
     private readonly StackPanel _workspaceRulesListPanel;
-    private readonly List<Border> _workspaceRuleRows = [];
+    private readonly List<(Border Row, string ProcessName)> _workspaceRuleRows = [];
     private readonly List<TextBlock> _workspaceRulePrimaryTexts = [];
     private readonly List<TextBlock> _workspaceRuleSecondaryTexts = [];
     private readonly List<Border> _workspaceRuleBadges = [];
     private readonly List<TextBlock> _workspaceRuleBadgeTexts = [];
-    private readonly List<Button> _workspaceRuleDeleteButtons = [];
+    private readonly List<Button> _workspaceRuleActionButtons = [];
     private readonly List<(string Label, string DeviceName)> _monitorRuleChoices = [];
+    private readonly DispatcherTimer _rulesAutoSaveTimer;
+    private string? _editingRuleOriginalProcess;
+    private bool _suppressRulesAutoSave;
 
     // Updates tab controls
     private readonly ToggleButton _checkUpdatesStartupToggle;
@@ -433,24 +438,35 @@ public sealed class SettingsWindow : Window
         _pinnedProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.PinnedProcesses), "Comma-separated process names, e.g. Spotify, Discord");
         _ignoredProcsBox = CreateTextBox(string.Join(", ", cfg.Rules.IgnoredProcesses), "Comma-separated process names, e.g. Taskmgr, ShareX");
 
-        // App-to-Workspace rules
+        // App-to-Workspace rules (clamped dynamically to current workspace count)
         _workspaceAppRules = cfg.Rules.WorkspaceApps
             .Select(r => new AppWorkspaceRule
             {
                 ProcessName = r.ProcessName,
-                Workspace = Math.Clamp(r.Workspace, 1, 9),
+                Workspace = Math.Clamp(r.Workspace, 1, _selectedWorkspaceCount),
                 MonitorDeviceName = r.MonitorDeviceName ?? string.Empty,
                 SwitchToWorkspace = r.SwitchToWorkspace
             })
             .ToList();
 
         _ruleProcBox = CreateTextBox(string.Empty, "Process name without .exe, e.g. Spotify, Discord, Code");
-        _ruleProcBox.Width = 155;
+        _ruleProcBox.Width = 150;
+        _ruleProcBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                AddOrUpdateWorkspaceRuleFromInputs();
+            }
+            else if (e.Key == Key.Escape && _editingRuleOriginalProcess is not null)
+            {
+                e.Handled = true;
+                CancelEditWorkspaceRule();
+            }
+        };
 
         _ruleWorkspaceCombo = new ComboBox { Width = 112 };
-        for (int i = 1; i <= 9; i++)
-            _ruleWorkspaceCombo.Items.Add($"Workspace {i}");
-        _ruleWorkspaceCombo.SelectedIndex = 0;
+        SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, 1);
 
         _monitorRuleChoices.Add(("Any Monitor", string.Empty));
         for (int i = 0; i < _monitors.Monitors.Count; i++)
@@ -459,7 +475,7 @@ public sealed class SettingsWindow : Window
             string label = m.IsPrimary ? $"Monitor {i + 1} (Primary)" : $"Monitor {i + 1}";
             _monitorRuleChoices.Add((label, m.DeviceName));
         }
-        _ruleMonitorCombo = new ComboBox { Width = 152 };
+        _ruleMonitorCombo = new ComboBox { Width = 148 };
         foreach (var choice in _monitorRuleChoices)
             _ruleMonitorCombo.Items.Add(choice.Label);
         _ruleMonitorCombo.SelectedIndex = 0;
@@ -470,7 +486,26 @@ public sealed class SettingsWindow : Window
         _addWorkspaceRuleBtn.Padding = new Thickness(12, 6, 12, 6);
         _addWorkspaceRuleBtn.Click += (_, _) => AddOrUpdateWorkspaceRuleFromInputs();
 
+        _cancelEditRuleBtn = CreateRoundedButton("Cancel");
+        _cancelEditRuleBtn.Padding = new Thickness(10, 6, 10, 6);
+        _cancelEditRuleBtn.Visibility = Visibility.Collapsed;
+        _cancelEditRuleBtn.Click += (_, _) => CancelEditWorkspaceRule();
+        _secondaryButtons.Add(_cancelEditRuleBtn);
+
         _workspaceRulesListPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+
+        _rulesAutoSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        _rulesAutoSaveTimer.Tick += (_, _) =>
+        {
+            _rulesAutoSaveTimer.Stop();
+            if (!_suppressRulesAutoSave)
+                AutoSaveRules("App rules auto-saved.");
+        };
+
+        _pinnedProcsBox.TextChanged += (_, _) => ScheduleRulesTextAutoSave();
+        _ignoredProcsBox.TextChanged += (_, _) => ScheduleRulesTextAutoSave();
+        _pinnedProcsBox.LostKeyboardFocus += (_, _) => FlushRulesTextAutoSave();
+        _ignoredProcsBox.LostKeyboardFocus += (_, _) => FlushRulesTextAutoSave();
 
         // Updates tab controls
         _checkUpdatesStartupToggle = CreateToggleSwitch(cfg.Updates.CheckOnStartup);
@@ -655,6 +690,8 @@ public sealed class SettingsWindow : Window
 
         Closed += (_, _) =>
         {
+            FlushRulesTextAutoSave();
+            _rulesAutoSaveTimer.Stop();
             _updateCts.Cancel();
             _updateCts.Dispose();
             // Revert any un-saved drag previews back to the stored config.
@@ -932,7 +969,7 @@ public sealed class SettingsWindow : Window
         general.Children.Add(CreateSettingCard(
             "Workspaces per Monitor",
             "Choose how many virtual workspaces are available on each display.",
-            CreateSegmentedControl(countItems, _countPills, v => { _selectedWorkspaceCount = v; UpdateAllSelectorsVisuals(); }, pillPadding: new Thickness(9, 5, 9, 5))));
+            CreateSegmentedControl(countItems, _countPills, v => { _selectedWorkspaceCount = v; OnWorkspaceCountChanged(v); UpdateAllSelectorsVisuals(); }, pillPadding: new Thickness(9, 5, 9, 5))));
 
         general.Children.Add(CreateSettingCard("Wrap Around Navigation", "Loop from the last workspace back to 1 when cycling Next / Previous.", _wrapAroundToggle));
         general.Children.Add(CreateSettingCard("Start with Windows", "Launch Workspaces automatically when you sign in to Windows.", _startupToggle));
@@ -1586,12 +1623,146 @@ public sealed class SettingsWindow : Window
         return card;
     }
 
+    private void SyncWorkspaceRuleDropdown(int workspaceCount, int? preferredWorkspace = null)
+    {
+        int clampedCount = Math.Clamp(workspaceCount, 2, 9);
+        int currentChoice = _ruleWorkspaceCombo.SelectedIndex >= 0 ? _ruleWorkspaceCombo.SelectedIndex + 1 : 1;
+        int targetWs = Math.Clamp(preferredWorkspace ?? currentChoice, 1, clampedCount);
+
+        _ruleWorkspaceCombo.Items.Clear();
+        for (int i = 1; i <= clampedCount; i++)
+            _ruleWorkspaceCombo.Items.Add($"Workspace {i}");
+
+        _ruleWorkspaceCombo.SelectedIndex = targetWs - 1;
+    }
+
+    private void OnWorkspaceCountChanged(int newCount)
+    {
+        SyncWorkspaceRuleDropdown(newCount);
+
+        int clampedCount = 0;
+        foreach (var rule in _workspaceAppRules)
+        {
+            if (rule.Workspace > newCount)
+            {
+                rule.Workspace = newCount;
+                clampedCount++;
+            }
+        }
+
+        if (clampedCount > 0)
+        {
+            RebuildWorkspaceRulesList();
+            ApplyThemeInPlace();
+            AutoSaveRules(
+                $"Re-pinned {clampedCount} app {(clampedCount == 1 ? "rule" : "rules")} to Workspace {newCount} (auto-saved).",
+                syncWorkspaceCount: true);
+        }
+    }
+
+    private void ScheduleRulesTextAutoSave()
+    {
+        if (_suppressRulesAutoSave || !IsLoaded)
+            return;
+
+        _rulesAutoSaveTimer.Stop();
+        _rulesAutoSaveTimer.Start();
+    }
+
+    private void FlushRulesTextAutoSave()
+    {
+        if (_rulesAutoSaveTimer.IsEnabled)
+        {
+            _rulesAutoSaveTimer.Stop();
+            if (!_suppressRulesAutoSave)
+                AutoSaveRules("App rules auto-saved.");
+        }
+    }
+
+    private void AutoSaveRules(string statusMessage, bool syncWorkspaceCount = false)
+    {
+        var updated = _configManager.Current.Clone();
+        if (syncWorkspaceCount)
+            updated.WorkspaceCount = _selectedWorkspaceCount;
+
+        updated.Rules = new WindowRulesConfig
+        {
+            PinnedProcesses = ParseList(_pinnedProcsBox.Text),
+            IgnoredProcesses = ParseList(_ignoredProcsBox.Text),
+            WorkspaceApps = _workspaceAppRules
+                .Select(r => new AppWorkspaceRule
+                {
+                    ProcessName = r.ProcessName,
+                    Workspace = Math.Clamp(r.Workspace, 1, updated.WorkspaceCount),
+                    MonitorDeviceName = r.MonitorDeviceName,
+                    SwitchToWorkspace = r.SwitchToWorkspace
+                })
+                .ToList()
+        };
+
+        var warnings = _onSaveAndApply(updated);
+
+        // Preserve any unsaved Appearance preview currently active in this Settings window
+        ThemeManager.ApplyToApplicationResources(_selectedTheme);
+
+        if (warnings.Count == 0)
+        {
+            _statusText.Foreground = ThemePalette.Brush(_theme.Accent);
+            _statusText.Text = statusMessage;
+        }
+        else
+        {
+            _statusText.Foreground = new SolidColorBrush(Color.FromRgb(235, 145, 50));
+            _statusText.Text = $"{statusMessage} (warnings: {string.Join("; ", warnings)})";
+        }
+    }
+
+    public void RefreshRulesFromConfig()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(RefreshRulesFromConfig);
+            return;
+        }
+
+        var cfg = _configManager.Current;
+        _suppressRulesAutoSave = true;
+        try
+        {
+            _selectedWorkspaceCount = cfg.WorkspaceCount;
+            SyncWorkspaceRuleDropdown(_selectedWorkspaceCount);
+
+            _workspaceAppRules.Clear();
+            foreach (var r in cfg.Rules.WorkspaceApps)
+            {
+                _workspaceAppRules.Add(new AppWorkspaceRule
+                {
+                    ProcessName = r.ProcessName,
+                    Workspace = Math.Clamp(r.Workspace, 1, _selectedWorkspaceCount),
+                    MonitorDeviceName = r.MonitorDeviceName ?? string.Empty,
+                    SwitchToWorkspace = r.SwitchToWorkspace
+                });
+            }
+
+            _pinnedProcsBox.Text = string.Join(", ", cfg.Rules.PinnedProcesses);
+            _ignoredProcsBox.Text = string.Join(", ", cfg.Rules.IgnoredProcesses);
+        }
+        finally
+        {
+            _suppressRulesAutoSave = false;
+        }
+
+        CancelEditWorkspaceRule(clearStatus: false);
+        RebuildWorkspaceRulesList();
+        ApplyThemeInPlace();
+    }
+
     private Border BuildWorkspaceAppRulesCard()
     {
         var title = new TextBlock { Text = "Pin Apps to a Specific Workspace", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
         var desc = new TextBlock
         {
-            Text = "Bind apps to a workspace so launching or opening them (even from Start Menu) switches to that workspace automatically.",
+            Text = "Bind apps to a workspace so launching or opening them (even from Start Menu) switches there automatically. Rule edits auto-save immediately.",
             FontSize = 11.5,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 10)
@@ -1604,12 +1775,14 @@ public sealed class SettingsWindow : Window
         _ruleProcBox.Margin = new Thickness(0, 0, 8, 8);
         _ruleWorkspaceCombo.Margin = new Thickness(0, 0, 8, 8);
         _ruleMonitorCombo.Margin = new Thickness(0, 0, 8, 8);
-        _addWorkspaceRuleBtn.Margin = new Thickness(0, 0, 0, 8);
+        _addWorkspaceRuleBtn.Margin = new Thickness(0, 0, 6, 8);
+        _cancelEditRuleBtn.Margin = new Thickness(0, 0, 0, 8);
 
         inputRow.Children.Add(_ruleProcBox);
         inputRow.Children.Add(_ruleWorkspaceCombo);
         inputRow.Children.Add(_ruleMonitorCombo);
         inputRow.Children.Add(_addWorkspaceRuleBtn);
+        inputRow.Children.Add(_cancelEditRuleBtn);
 
         var switchRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 4) };
         var switchLbl = new TextBlock
@@ -1640,6 +1813,63 @@ public sealed class SettingsWindow : Window
         return card;
     }
 
+    private void BeginEditWorkspaceRule(AppWorkspaceRule rule)
+    {
+        _editingRuleOriginalProcess = rule.ProcessName;
+        _ruleProcBox.Text = rule.ProcessName;
+        SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, rule.Workspace);
+
+        int monIdx = 0;
+        if (!string.IsNullOrWhiteSpace(rule.MonitorDeviceName))
+        {
+            monIdx = _monitorRuleChoices.FindIndex(c => c.DeviceName.Equals(rule.MonitorDeviceName, StringComparison.OrdinalIgnoreCase));
+            if (monIdx < 0)
+            {
+                _monitorRuleChoices.Add((rule.MonitorDeviceName, rule.MonitorDeviceName));
+                _ruleMonitorCombo.Items.Add(rule.MonitorDeviceName);
+                monIdx = _monitorRuleChoices.Count - 1;
+            }
+        }
+        _ruleMonitorCombo.SelectedIndex = monIdx;
+        _ruleSwitchToggle.IsChecked = rule.SwitchToWorkspace;
+
+        SetRoundedButtonContent(_addWorkspaceRuleBtn, "Update Rule", VectorIcons.Check);
+        _cancelEditRuleBtn.Visibility = Visibility.Visible;
+
+        RebuildWorkspaceRulesList();
+        ApplyThemeInPlace();
+
+        _ruleProcBox.Focus();
+        _ruleProcBox.CaretIndex = _ruleProcBox.Text.Length;
+        _statusText.Foreground = ThemePalette.Brush(_theme.TextSecondary);
+        _statusText.Text = $"Editing '{rule.ProcessName}' — modify fields above and click Update Rule.";
+    }
+
+    private void CancelEditWorkspaceRule(bool clearStatus = true)
+    {
+        bool wasEditing = _editingRuleOriginalProcess is not null;
+        _editingRuleOriginalProcess = null;
+        _ruleProcBox.Text = string.Empty;
+        SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, 1);
+        if (_ruleMonitorCombo.Items.Count > 0)
+            _ruleMonitorCombo.SelectedIndex = 0;
+        _ruleSwitchToggle.IsChecked = true;
+
+        SetRoundedButtonContent(_addWorkspaceRuleBtn, "Pin App", VectorIcons.Pin);
+        _cancelEditRuleBtn.Visibility = Visibility.Collapsed;
+
+        if (wasEditing)
+        {
+            RebuildWorkspaceRulesList();
+            ApplyThemeInPlace();
+            if (clearStatus)
+            {
+                _statusText.Foreground = ThemePalette.Brush(_theme.TextSecondary);
+                _statusText.Text = "Edit canceled.";
+            }
+        }
+    }
+
     private void AddOrUpdateWorkspaceRuleFromInputs()
     {
         string raw = _ruleProcBox.Text.Trim();
@@ -1652,10 +1882,14 @@ public sealed class SettingsWindow : Window
             return;
         }
 
-        int ws = Math.Clamp(_ruleWorkspaceCombo.SelectedIndex + 1, 1, 9);
+        int ws = Math.Clamp(_ruleWorkspaceCombo.SelectedIndex + 1, 1, _selectedWorkspaceCount);
         int monIdx = Math.Clamp(_ruleMonitorCombo.SelectedIndex, 0, Math.Max(0, _monitorRuleChoices.Count - 1));
         string monDevice = _monitorRuleChoices.Count > 0 ? _monitorRuleChoices[monIdx].DeviceName : string.Empty;
         bool switchOnOpen = _ruleSwitchToggle.IsChecked ?? true;
+
+        bool wasEdit = _editingRuleOriginalProcess is not null;
+        if (wasEdit)
+            _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(_editingRuleOriginalProcess, StringComparison.OrdinalIgnoreCase));
 
         _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(raw, StringComparison.OrdinalIgnoreCase));
         _workspaceAppRules.Add(new AppWorkspaceRule
@@ -1666,10 +1900,22 @@ public sealed class SettingsWindow : Window
             SwitchToWorkspace = switchOnOpen
         });
 
+        _editingRuleOriginalProcess = null;
         _ruleProcBox.Text = string.Empty;
+        SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, 1);
+        if (_ruleMonitorCombo.Items.Count > 0)
+            _ruleMonitorCombo.SelectedIndex = 0;
+        _ruleSwitchToggle.IsChecked = true;
+        SetRoundedButtonContent(_addWorkspaceRuleBtn, "Pin App", VectorIcons.Pin);
+        _cancelEditRuleBtn.Visibility = Visibility.Collapsed;
+
         RebuildWorkspaceRulesList();
         ApplyThemeInPlace();
-        _statusText.Text = $"Pinned '{raw}' to Workspace {ws}. Click Save & Apply to activate.";
+
+        string msg = wasEdit
+            ? $"Updated '{raw}' → Workspace {ws} (auto-saved)."
+            : $"Pinned '{raw}' → Workspace {ws} (auto-saved).";
+        AutoSaveRules(msg, syncWorkspaceCount: true);
     }
 
     private void RebuildWorkspaceRulesList()
@@ -1680,7 +1926,7 @@ public sealed class SettingsWindow : Window
         _workspaceRuleSecondaryTexts.Clear();
         _workspaceRuleBadges.Clear();
         _workspaceRuleBadgeTexts.Clear();
-        _workspaceRuleDeleteButtons.Clear();
+        _workspaceRuleActionButtons.Clear();
 
         if (_workspaceAppRules.Count == 0)
         {
@@ -1703,7 +1949,18 @@ public sealed class SettingsWindow : Window
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var leftPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var leftPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                ToolTip = "Double-click to edit rule"
+            };
+            leftPanel.MouseLeftButtonDown += (_, e) =>
+            {
+                if (e.ClickCount == 2)
+                    BeginEditWorkspaceRule(captured);
+            };
 
             var procText = new TextBlock
             {
@@ -1746,22 +2003,40 @@ public sealed class SettingsWindow : Window
             leftPanel.Children.Add(wsBadge);
             leftPanel.Children.Add(metaText);
 
+            var actionButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var editBtn = CreateRoundedButton("Edit");
+            editBtn.Padding = new Thickness(10, 4, 10, 4);
+            editBtn.FontSize = 11;
+            editBtn.Margin = new Thickness(0, 0, 6, 0);
+            editBtn.Click += (_, _) => BeginEditWorkspaceRule(captured);
+            _workspaceRuleActionButtons.Add(editBtn);
+
             var removeBtn = CreateRoundedButton("Remove");
             removeBtn.Padding = new Thickness(10, 4, 10, 4);
             removeBtn.FontSize = 11;
             removeBtn.Click += (_, _) =>
             {
+                bool removedEditing = _editingRuleOriginalProcess is not null
+                    && _editingRuleOriginalProcess.Equals(captured.ProcessName, StringComparison.OrdinalIgnoreCase);
+
                 _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(captured.ProcessName, StringComparison.OrdinalIgnoreCase));
+                if (removedEditing)
+                    CancelEditWorkspaceRule(clearStatus: false);
+
                 RebuildWorkspaceRulesList();
                 ApplyThemeInPlace();
-                _statusText.Text = $"Removed '{captured.ProcessName}' rule. Click Save & Apply to confirm.";
+                AutoSaveRules($"Removed '{captured.ProcessName}' rule (auto-saved).");
             };
-            _workspaceRuleDeleteButtons.Add(removeBtn);
+            _workspaceRuleActionButtons.Add(removeBtn);
+
+            actionButtons.Children.Add(editBtn);
+            actionButtons.Children.Add(removeBtn);
 
             Grid.SetColumn(leftPanel, 0);
-            Grid.SetColumn(removeBtn, 1);
+            Grid.SetColumn(actionButtons, 1);
             rowGrid.Children.Add(leftPanel);
-            rowGrid.Children.Add(removeBtn);
+            rowGrid.Children.Add(actionButtons);
 
             var rowBorder = new Border
             {
@@ -1771,7 +2046,7 @@ public sealed class SettingsWindow : Window
                 Margin = new Thickness(0, 0, 0, 6),
                 Child = rowGrid
             };
-            _workspaceRuleRows.Add(rowBorder);
+            _workspaceRuleRows.Add((rowBorder, rule.ProcessName));
             _workspaceRulesListPanel.Children.Add(rowBorder);
         }
     }
@@ -1816,11 +2091,29 @@ public sealed class SettingsWindow : Window
             chip.MouseLeftButtonUp += (_, _) =>
             {
                 if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                {
+                    _suppressRulesAutoSave = true;
                     AppendProcessToBox(_pinnedProcsBox, name);
+                    _suppressRulesAutoSave = false;
+                    _rulesAutoSaveTimer.Stop();
+                    AutoSaveRules($"Added '{name}' to Always Pinned (auto-saved).");
+                }
                 else
+                {
                     _ruleProcBox.Text = name;
+                    _ruleProcBox.Focus();
+                    _ruleProcBox.CaretIndex = _ruleProcBox.Text.Length;
+                }
             };
-            chip.MouseRightButtonUp += (_, e) => { e.Handled = true; AppendProcessToBox(_ignoredProcsBox, name); };
+            chip.MouseRightButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                _suppressRulesAutoSave = true;
+                AppendProcessToBox(_ignoredProcsBox, name);
+                _suppressRulesAutoSave = false;
+                _rulesAutoSaveTimer.Stop();
+                AutoSaveRules($"Added '{name}' to Ignored Processes (auto-saved).");
+            };
             _runningAppChips.Add(chip);
             wrap.Children.Add(chip);
         }
@@ -2451,10 +2744,14 @@ public sealed class SettingsWindow : Window
         _addWorkspaceRuleBtn.Background = accentBrush;
         _addWorkspaceRuleBtn.BorderBrush = accentBrush;
 
-        foreach (var row in _workspaceRuleRows)
+        var editingRowBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 24));
+        foreach (var (row, procName) in _workspaceRuleRows)
         {
-            row.Background = ctrlBg;
-            row.BorderBrush = ctrlBorder;
+            bool isEditing = _editingRuleOriginalProcess is not null
+                && _editingRuleOriginalProcess.Equals(procName, StringComparison.OrdinalIgnoreCase);
+            row.Background = isEditing ? editingRowBg : ctrlBg;
+            row.BorderBrush = isEditing ? accentBrush : ctrlBorder;
+            row.BorderThickness = new Thickness(isEditing ? 1.5 : 1);
         }
         foreach (var t in _workspaceRulePrimaryTexts)
             t.Foreground = primaryBrush;
@@ -2465,7 +2762,7 @@ public sealed class SettingsWindow : Window
             b.Background = ruleBadgeBg;
         foreach (var t in _workspaceRuleBadgeTexts)
             t.Foreground = accentBrush;
-        foreach (var btn in _workspaceRuleDeleteButtons)
+        foreach (var btn in _workspaceRuleActionButtons)
         {
             btn.Foreground = primaryBrush;
             btn.Background = secBtnBg;
@@ -2733,14 +3030,21 @@ public sealed class SettingsWindow : Window
         _overviewBox.Text = def.Keybinds.Overview;
         _toggleModeBox.Text = def.Keybinds.ToggleMode;
         _restoreAllBox.Text = def.Keybinds.RestoreAll;
-        _pinnedProcsBox.Text = string.Empty;
-        _ignoredProcsBox.Text = string.Empty;
-        _workspaceAppRules.Clear();
-        _ruleProcBox.Text = string.Empty;
-        _ruleWorkspaceCombo.SelectedIndex = 0;
-        _ruleMonitorCombo.SelectedIndex = 0;
-        _ruleSwitchToggle.IsChecked = true;
-        RebuildWorkspaceRulesList();
+        _rulesAutoSaveTimer.Stop();
+        _suppressRulesAutoSave = true;
+        try
+        {
+            _pinnedProcsBox.Text = string.Empty;
+            _ignoredProcsBox.Text = string.Empty;
+            _workspaceAppRules.Clear();
+            CancelEditWorkspaceRule(clearStatus: false);
+            SyncWorkspaceRuleDropdown(def.WorkspaceCount, 1);
+            RebuildWorkspaceRulesList();
+        }
+        finally
+        {
+            _suppressRulesAutoSave = false;
+        }
         _checkUpdatesStartupToggle.IsChecked = def.Updates.CheckOnStartup;
         _includePrereleasesToggle.IsChecked = def.Updates.IncludePrereleases;
         _updateRepoBox.Text = def.Updates.Repository;
@@ -2906,4 +3210,36 @@ public sealed class SettingsWindow : Window
         btn.MouseLeave += (_, _) => btn.Opacity = 1.0;
         return btn;
     }
+
+    private static void SetRoundedButtonContent(Button btn, string text, string? iconPath = null)
+    {
+        if (string.IsNullOrEmpty(iconPath))
+        {
+            btn.Content = text;
+            return;
+        }
+
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new WpfPath
+        {
+            Data = Geometry.Parse(iconPath),
+            StrokeThickness = 1.6,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            Width = 13,
+            Height = 13,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        icon.SetBinding(WpfShape.StrokeProperty, new System.Windows.Data.Binding("Foreground")
+        {
+            RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(Button), 1)
+        });
+        sp.Children.Add(icon);
+        sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+        btn.Content = sp;
+    }
+
 }
