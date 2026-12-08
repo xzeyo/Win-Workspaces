@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Workspaces.Core;
 
 public sealed class WorkspaceEngine
@@ -33,7 +35,16 @@ public sealed class WorkspaceEngine
     {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
         "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow",
-        "EdgeUiInputTopWndClass", "ImmersiveLauncher", "ApplicationManager_DesktopShellWindow"
+        "EdgeUiInputTopWndClass", "ImmersiveLauncher", "ApplicationManager_DesktopShellWindow",
+        "ApplicationManager_ImmersiveShellWindow", "Shell_InputSwitchTopLevelWindow",
+        "ForegroundStaging", "CEF-OSC-WIDGET", "DummyDWMListenerWindow",
+        "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskListThumbnailWnd"
+    };
+    private static readonly HashSet<string> OverlayIgnoreProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NVIDIA Share", "NVIDIA Overlay", "nvcontainer", "GameBar",
+        "TextInputHost", "SearchHost", "StartMenuExperienceHost",
+        "ShellExperienceHost", "LockApp"
     };
     private ScratchpadConfig _scratchpadConfig = new();
 
@@ -1347,17 +1358,17 @@ public sealed class WorkspaceEngine
         return _scratchpadWindows.Count(kv => kv.Value == monitorHandle);
     }
 
-    public (bool IsOpen, int WindowCount, bool Disabled, bool Suppressed)? ToggleScratchpadOnActiveMonitor()
+    public (bool IsOpen, int WindowCount, bool Disabled, string? SuppressedReason)? ToggleScratchpadOnActiveMonitor()
     {
         SyncMonitors();
         IntPtr activeMon = _monitors.GetActiveMonitor(TargetMode);
         return ToggleScratchpadOnMonitor(activeMon);
     }
 
-    public (bool IsOpen, int WindowCount, bool Disabled, bool Suppressed)? ToggleScratchpadOnMonitor(IntPtr monitorHandle)
+    public (bool IsOpen, int WindowCount, bool Disabled, string? SuppressedReason)? ToggleScratchpadOnMonitor(IntPtr monitorHandle)
     {
         if (!_scratchpadConfig.Enabled)
-            return (false, 0, true, false);
+            return (false, 0, true, null);
 
         SyncMonitors();
         PruneClosedWindows();
@@ -1366,43 +1377,45 @@ public sealed class WorkspaceEngine
         {
             bool anyEnabledMonitor = _monitors.Monitors.Any(m => !IsScratchpadMonitorDisabled(m.Handle));
             if (!anyEnabledMonitor)
-                return (false, 0, true, false);
+                return (false, 0, true, null);
 
             if (_globalScratchpadOpen)
             {
                 CloseGlobalScratchpad(monitorHandle);
-                return (false, GetScratchpadWindowCount(monitorHandle), false, false);
+                return (false, GetScratchpadWindowCount(monitorHandle), false, null);
             }
 
-            if (IsScratchpadSuppressedForTarget(monitorHandle))
-                return (false, GetScratchpadWindowCount(monitorHandle), false, true);
+            string? reason = GetScratchpadSuppressionReasonForTarget(monitorHandle);
+            if (reason is not null)
+                return (false, GetScratchpadWindowCount(monitorHandle), false, reason);
 
             int totalCount = GetScratchpadWindowCount(monitorHandle);
             if (totalCount == 0)
-                return (false, 0, false, false);
+                return (false, 0, false, null);
 
             OpenGlobalScratchpad(preferredMonitorHandle: monitorHandle);
-            return (true, totalCount, false, false);
+            return (true, totalCount, false, null);
         }
 
         if (IsScratchpadMonitorDisabled(monitorHandle))
-            return (false, 0, true, false);
+            return (false, 0, true, null);
 
         if (IsScratchpadOpenOnMonitor(monitorHandle))
         {
             CloseScratchpadOnMonitor(monitorHandle);
-            return (false, GetScratchpadWindowCount(monitorHandle), false, false);
+            return (false, GetScratchpadWindowCount(monitorHandle), false, null);
         }
 
-        if (IsScratchpadSuppressedForTarget(monitorHandle))
-            return (false, GetScratchpadWindowCount(monitorHandle), false, true);
+        string? monReason = GetScratchpadSuppressionReasonForTarget(monitorHandle);
+        if (monReason is not null)
+            return (false, GetScratchpadWindowCount(monitorHandle), false, monReason);
 
         int count = GetScratchpadWindowCount(monitorHandle);
         if (count == 0)
-            return (false, 0, false, false);
+            return (false, 0, false, null);
 
         OpenScratchpadOnMonitor(monitorHandle);
-        return (true, count, false, false);
+        return (true, count, false, null);
     }
 
     public List<IntPtr> GetAllOpenScratchpadWindows()
@@ -1420,16 +1433,19 @@ public sealed class WorkspaceEngine
         return result;
     }
 
-    public bool IsMonitorSuppressedForScratchpad(IntPtr monitorHandle)
+    public bool IsMonitorSuppressedForScratchpad(IntPtr monitorHandle) =>
+        GetMonitorSuppressionReason(monitorHandle) is not null;
+
+    public string? GetMonitorSuppressionReason(IntPtr monitorHandle)
     {
         if (!_scratchpadConfig.HideOnFullscreenApps && _suppressedScratchpadProcesses.Count == 0)
-            return false;
+            return null;
 
         var mon = _monitors.GetMonitorByHandle(monitorHandle);
         if (mon is null)
-            return false;
+            return null;
 
-        // Fast check: Direct3D exclusive fullscreen / presentation mode on the foreground monitor
+        // Fast check: Direct3D exclusive fullscreen or presentation mode on the foreground monitor
         if (_scratchpadConfig.HideOnFullscreenApps)
         {
             try
@@ -1439,50 +1455,67 @@ public sealed class WorkspaceEngine
                 {
                     IntPtr fg = NativeMethods.GetForegroundWindow();
                     if (fg != IntPtr.Zero
-                        && !_scratchpadWindows.ContainsKey(fg)
-                        && NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST) == monitorHandle)
+                        && IsEligibleExternalOnScreenWindow(fg, monitorHandle, forFullscreenCheck: true))
                     {
-                        NativeMethods.GetWindowThreadProcessId(fg, out uint fgPid);
-                        if (fgPid != _currentPid)
-                            return true;
+                        string proc = WindowTracker.GetProcessName(fg) ?? "Fullscreen app";
+                        return $"Fullscreen: {proc}";
                     }
                 }
             }
             catch { }
         }
 
-        bool suppressed = false;
+        string? reason = null;
+        bool checkedTopAppForFullscreen = false;
+
+        // EnumWindows iterates strictly in top-to-bottom Z-order:
+        // - Excluded processes match any visible non-overlay window on the monitor.
+        // - Fullscreen detection checks ONLY the topmost visible non-overlay app window on this monitor,
+        //   preventing click-through GPU overlays (NVIDIA GeForce Overlay, Game Bar, etc.) and buried windows
+        //   from ever falsely suppressing the scratchpad.
         NativeMethods.EnumWindows((hwnd, _) =>
         {
-            if (!IsEligibleExternalOnScreenWindow(hwnd, monitorHandle))
+            if (!IsEligibleExternalOnScreenWindow(hwnd, monitorHandle, forFullscreenCheck: false))
                 return true;
 
-            if (_suppressedScratchpadProcesses.Count > 0)
+            string? proc = WindowTracker.GetProcessName(hwnd);
+            if (_suppressedScratchpadProcesses.Count > 0
+                && !string.IsNullOrEmpty(proc)
+                && _suppressedScratchpadProcesses.Contains(NormalizeProcName(proc)))
             {
-                string? proc = WindowTracker.GetProcessName(hwnd);
-                if (!string.IsNullOrEmpty(proc) && _suppressedScratchpadProcesses.Contains(NormalizeProcName(proc)))
+                reason = $"Excluded app: {proc}";
+                return false;
+            }
+
+            if (_scratchpadConfig.HideOnFullscreenApps && !checkedTopAppForFullscreen)
+            {
+                if (IsEligibleForFullscreenDetection(hwnd, proc))
                 {
-                    suppressed = true;
-                    return false;
+                    checkedTopAppForFullscreen = true;
+                    if (IsFullscreenWindowOnMonitor(hwnd, mon))
+                    {
+                        reason = $"Fullscreen: {proc ?? "App"}";
+                        return false;
+                    }
                 }
             }
 
-            if (_scratchpadConfig.HideOnFullscreenApps && IsFullscreenWindowOnMonitor(hwnd, mon))
-            {
-                suppressed = true;
+            if (_suppressedScratchpadProcesses.Count == 0 && checkedTopAppForFullscreen)
                 return false;
-            }
 
             return true;
         }, IntPtr.Zero);
 
-        return suppressed;
+        return reason;
     }
 
-    public bool IsScratchpadSuppressedForTarget(IntPtr monitorHandle)
+    public bool IsScratchpadSuppressedForTarget(IntPtr monitorHandle) =>
+        GetScratchpadSuppressionReasonForTarget(monitorHandle) is not null;
+
+    public string? GetScratchpadSuppressionReasonForTarget(IntPtr monitorHandle)
     {
         if (!_scratchpadConfig.HideOnFullscreenApps && _suppressedScratchpadProcesses.Count == 0)
-            return false;
+            return null;
 
         SyncMonitors();
 
@@ -1490,13 +1523,14 @@ public sealed class WorkspaceEngine
         {
             foreach (var mon in _monitors.Monitors)
             {
-                if (IsMonitorSuppressedForScratchpad(mon.Handle))
-                    return true;
+                string? r = GetMonitorSuppressionReason(mon.Handle);
+                if (r is not null)
+                    return r;
             }
-            return false;
+            return null;
         }
 
-        return IsMonitorSuppressedForScratchpad(monitorHandle);
+        return GetMonitorSuppressionReason(monitorHandle);
     }
 
     public bool EnforceScratchpadSuppression()
@@ -1533,7 +1567,7 @@ public sealed class WorkspaceEngine
         return hidAny;
     }
 
-    private bool IsEligibleExternalOnScreenWindow(IntPtr hwnd, IntPtr targetMonitorHandle)
+    private bool IsEligibleExternalOnScreenWindow(IntPtr hwnd, IntPtr targetMonitorHandle, bool forFullscreenCheck)
     {
         if (hwnd == IntPtr.Zero || _scratchpadWindows.ContainsKey(hwnd))
             return false;
@@ -1546,6 +1580,12 @@ public sealed class WorkspaceEngine
             return false;
 
         if (NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero)
+            return false;
+
+        // Filter out click-through overlays (NVIDIA GeForce Overlay, Discord overlay, Game Bar, etc.),
+        // tool windows, and non-activating helper surfaces.
+        long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        if ((exStyle & (NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_NOACTIVATE)) != 0)
             return false;
 
         if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
@@ -1562,13 +1602,41 @@ public sealed class WorkspaceEngine
         if (ShellIgnoreClasses.Contains(sb.ToString()))
             return false;
 
+        if (forFullscreenCheck)
+        {
+            string? proc = WindowTracker.GetProcessName(hwnd);
+            if (!IsEligibleForFullscreenDetection(hwnd, proc))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsEligibleForFullscreenDetection(IntPtr hwnd, string? procName)
+    {
+        // Ignore untitled background helper windows unless they currently hold foreground focus
+        if (NativeMethods.GetWindowTextLength(hwnd) == 0 && hwnd != NativeMethods.GetForegroundWindow())
+            return false;
+
+        if (!string.IsNullOrEmpty(procName) && OverlayIgnoreProcesses.Contains(NormalizeProcName(procName)))
+            return false;
+
         return true;
     }
 
     private static bool IsFullscreenWindowOnMonitor(IntPtr hwnd, MonitorState mon)
     {
-        if (!NativeMethods.GetWindowRect(hwnd, out var rect))
-            return false;
+        // Prefer DWMWA_EXTENDED_FRAME_BOUNDS so invisible 8px DWM resize borders on normal maximized
+        // windows don't look like they extend across the full monitor bounds.
+        if (NativeMethods.DwmGetWindowAttribute(
+                hwnd,
+                NativeMethods.DWMWA_EXTENDED_FRAME_BOUNDS,
+                out NativeMethods.RECT rect,
+                Marshal.SizeOf<NativeMethods.RECT>()) != 0)
+        {
+            if (!NativeMethods.GetWindowRect(hwnd, out rect))
+                return false;
+        }
 
         const int tolerance = 2;
         bool coversFullMonitor =
@@ -1580,24 +1648,26 @@ public sealed class WorkspaceEngine
         if (!coversFullMonitor)
             return false;
 
-        bool workAreaMatchesBounds =
-            Math.Abs(mon.WorkArea.Left - mon.Bounds.Left) <= tolerance &&
-            Math.Abs(mon.WorkArea.Top - mon.Bounds.Top) <= tolerance &&
-            Math.Abs(mon.WorkArea.Right - mon.Bounds.Right) <= tolerance &&
-            Math.Abs(mon.WorkArea.Bottom - mon.Bounds.Bottom) <= tolerance;
+        bool hasVisibleTaskbar =
+            (mon.Bounds.Width - mon.WorkArea.Width) > 8 ||
+            (mon.Bounds.Height - mon.WorkArea.Height) > 8;
 
-        if (!workAreaMatchesBounds)
+        if (hasVisibleTaskbar)
+        {
+            // Monitor has a visible taskbar; a visible frame covering full Bounds genuinely covers the taskbar
             return true;
+        }
 
-        // Monitor has no taskbar (auto-hide or secondary without taskbar): distinguish normal maximized window from real fullscreen
+        // Monitor has no taskbar (or auto-hide taskbar): distinguish normal maximized windows from real fullscreen
         long style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
         bool hasCaption = (style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION;
         bool hasThickFrame = (style & NativeMethods.WS_THICKFRAME) != 0;
 
-        if (NativeMethods.IsZoomed(hwnd) && hasCaption && hasThickFrame)
+        if (NativeMethods.IsZoomed(hwnd) && (hasCaption || hasThickFrame))
             return false;
 
-        return !hasCaption || !hasThickFrame;
+        // Genuine borderless fullscreen games / F11 fullscreen strip both standard titlebar and resize frame
+        return !hasCaption && !hasThickFrame;
     }
 
     public (bool AddedToScratchpad, string Title, int Count)? ToggleActiveWindowScratchpad()

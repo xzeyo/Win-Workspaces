@@ -676,23 +676,27 @@ public partial class App : System.Windows.Application
     private void ToggleScratchpad()
     {
         var result = _engine.ToggleScratchpadOnActiveMonitor();
-        HandleScratchpadToggleResult(result);
+        HandleScratchpadToggleResult(result, fromBarClick: false);
     }
 
     private void ToggleScratchpadForMonitor(IntPtr monitorHandle)
     {
         var result = _engine.ToggleScratchpadOnMonitor(monitorHandle);
-        HandleScratchpadToggleResult(result);
+        HandleScratchpadToggleResult(result, fromBarClick: true);
     }
 
-    private void HandleScratchpadToggleResult((bool IsOpen, int WindowCount, bool Disabled, bool Suppressed)? result)
+    private void HandleScratchpadToggleResult((bool IsOpen, int WindowCount, bool Disabled, string? SuppressedReason)? result, bool fromBarClick)
     {
         if (result is null)
             return;
 
-        // Stay completely silent when suppressed by a fullscreen game or excluded program so we never interrupt gameplay
-        if (result.Value.Suppressed)
+        if (!string.IsNullOrEmpty(result.Value.SuppressedReason))
+        {
+            // Stay silent on hotkey during fullscreen games; inform the user if they explicitly clicked the bar button
+            if (fromBarClick)
+                _trayIcon.ShowBalloonTip(1800, "Workspaces Scratchpad", $"Scratchpad hidden ({result.Value.SuppressedReason}).", Forms.ToolTipIcon.Info);
             return;
+        }
 
         if (result.Value.Disabled)
         {
