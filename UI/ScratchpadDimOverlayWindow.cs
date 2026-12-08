@@ -13,6 +13,8 @@ namespace Workspaces.UI;
 /// - Input-blocking shield mode (blockInput = true): clears WS_EX_TRANSPARENT and covers the monitor WorkArea
 ///   (leaving the Windows taskbar/tray accessible) to block mouse clicks, hover, and scroll from reaching
 ///   non-scratchpad background apps — even when visual dim opacity is 0%.
+/// Always inserts itself strictly below interactive topmost windows (Settings & open scratchpad apps)
+/// so Settings never gets trapped behind the shield when focus changes.
 /// </summary>
 public sealed class ScratchpadDimOverlayWindow : Window
 {
@@ -21,6 +23,8 @@ public sealed class ScratchpadDimOverlayWindow : Window
     private bool _showing;
     private bool _blockingInput;
     private Action? _onBlockedClick;
+
+    public IntPtr NativeHandle => _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
 
     public ScratchpadDimOverlayWindow()
     {
@@ -51,7 +55,8 @@ public sealed class ScratchpadDimOverlayWindow : Window
         ThemePalette theme,
         int dimPercent,
         bool blockInput,
-        Action? onBlockedClick = null)
+        Action? onBlockedClick = null,
+        IntPtr insertAfterHwnd = default)
     {
         _animGen++;
         _onBlockedClick = onBlockedClick;
@@ -97,7 +102,7 @@ public sealed class ScratchpadDimOverlayWindow : Window
         }
 
         ApplyClickThroughStyle(clickThrough: !blockInput);
-        ApplyExactBounds(rect);
+        ApplyExactBounds(rect, insertAfterHwnd);
 
         _showing = true;
         if (invisibleShieldOnly)
@@ -110,6 +115,28 @@ public sealed class ScratchpadDimOverlayWindow : Window
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             BeginAnimation(OpacityProperty, new DoubleAnimation(startOpacity, targetAlpha, dur) { EasingFunction = ease });
         }
+    }
+
+    public void PlaceBehind(IntPtr insertAfterHwnd)
+    {
+        if (!IsVisible)
+            return;
+
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        if (_hwnd == IntPtr.Zero || insertAfterHwnd == _hwnd)
+            return;
+
+        IntPtr target = insertAfterHwnd != IntPtr.Zero && NativeMethods.IsWindow(insertAfterHwnd)
+            ? insertAfterHwnd
+            : NativeMethods.HWND_TOPMOST;
+
+        NativeMethods.SetWindowPos(
+            _hwnd,
+            target,
+            0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
     }
 
     public void HideDim(bool immediate = false)
@@ -145,16 +172,20 @@ public sealed class ScratchpadDimOverlayWindow : Window
         BeginAnimation(OpacityProperty, fade);
     }
 
-    private void ApplyExactBounds(NativeMethods.RECT rect)
+    private void ApplyExactBounds(NativeMethods.RECT rect, IntPtr insertAfterHwnd)
     {
         if (_hwnd == IntPtr.Zero)
             _hwnd = new WindowInteropHelper(this).Handle;
 
         if (_hwnd != IntPtr.Zero)
         {
+            IntPtr target = insertAfterHwnd != IntPtr.Zero && insertAfterHwnd != _hwnd && NativeMethods.IsWindow(insertAfterHwnd)
+                ? insertAfterHwnd
+                : NativeMethods.HWND_TOPMOST;
+
             NativeMethods.SetWindowPos(
                 _hwnd,
-                NativeMethods.HWND_TOPMOST,
+                target,
                 rect.Left,
                 rect.Top,
                 rect.Width,

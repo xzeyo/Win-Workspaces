@@ -102,6 +102,8 @@ public sealed class AppConfig
             DimOtherMonitors = Scratchpad.DimOtherMonitors,
             OtherMonitorsDimOpacity = Scratchpad.OtherMonitorsDimOpacity,
             BlockBackgroundInteraction = Scratchpad.BlockBackgroundInteraction,
+            HideOnFullscreenApps = Scratchpad.HideOnFullscreenApps,
+            SuppressedProcesses = [.. Scratchpad.SuppressedProcesses],
             DisabledMonitors = [.. Scratchpad.DisabledMonitors]
         },
         Updates = new UpdateConfig
@@ -128,6 +130,12 @@ public sealed class AppConfig
         Scratchpad.ActiveMonitorDimOpacity = Math.Clamp(Scratchpad.ActiveMonitorDimOpacity, 0, 90);
         Scratchpad.OtherMonitorsDimOpacity = Math.Clamp(Scratchpad.OtherMonitorsDimOpacity, 10, 95);
         Scratchpad.DisabledMonitors ??= [];
+        Scratchpad.SuppressedProcesses = (Scratchpad.SuppressedProcesses ?? [])
+            .Select(s => s?.Trim() ?? string.Empty)
+            .Select(s => s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? s[..^4].Trim() : s)
+            .Where(s => s.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         Updates ??= new UpdateConfig();
         if (string.IsNullOrWhiteSpace(Updates.Repository)) Updates.Repository = "ZeyoYT/Win-Workspaces";
 
@@ -236,5 +244,7 @@ public sealed class ScratchpadConfig
     public bool DimOtherMonitors { get; set; } = false;
     public int OtherMonitorsDimOpacity { get; set; } = 55;
     public bool BlockBackgroundInteraction { get; set; } = false;
+    public bool HideOnFullscreenApps { get; set; } = true;
+    public List<string> SuppressedProcesses { get; set; } = [];
     public List<string> DisabledMonitors { get; set; } = [];
 }

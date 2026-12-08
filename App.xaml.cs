@@ -32,6 +32,7 @@ public partial class App : System.Windows.Application
     private readonly Dictionary<IntPtr, ScratchpadDimOverlayWindow> _scratchpadDimOverlays = [];
     private readonly Dictionary<IntPtr, int> _pendingTransitionDirection = [];
     private DispatcherTimer _sessionSaveTimer = null!;
+    private DispatcherTimer _scratchpadSuppressionTimer = null!;
     private WorkspaceOverviewWindow? _overviewWindow;
     private SettingsWindow? _settingsWindow;
 
@@ -51,6 +52,8 @@ public partial class App : System.Windows.Application
         }
 
         _config = new ConfigManager();
+        _scratchpadSuppressionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _scratchpadSuppressionTimer.Tick += (_, _) => _engine.EnforceScratchpadSuppression();
         _sessionSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
         _sessionSaveTimer.Tick += (_, _) =>
         {
@@ -75,6 +78,7 @@ public partial class App : System.Windows.Application
         _engine.BeforeWorkspaceSwitch += OnBeforeWorkspaceSwitch;
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
         _engine.ScratchpadOverlaysChanged += OnScratchpadOverlaysChanged;
+        _engine.ScratchpadZOrderNeedsSync += OnScratchpadZOrderNeedsSync;
         _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
         _config.ConfigChanged += cfg => Dispatcher.Invoke(() => { ApplyConfiguration(cfg); _settingsWindow?.RefreshRulesFromConfig(); });
@@ -368,7 +372,7 @@ public partial class App : System.Windows.Application
             }
 
             // Fast zero-allocation active-pill highlight (avoids visual-tree rebuild during transition)
-            if (_engine.IsScratchpadOpenOnMonitor(monitor.Handle))
+            if (!_engine.EnforceScratchpadSuppression() && _engine.IsScratchpadOpenOnMonitor(monitor.Handle))
                 SyncScratchpadDimOverlays();
 
             if (_barsByMonitor.TryGetValue(monitor.Handle, out var bar))
@@ -505,6 +509,20 @@ public partial class App : System.Windows.Application
             Dispatcher.Invoke(SyncScratchpadDimOverlays);
     }
 
+    private void OnScratchpadZOrderNeedsSync()
+    {
+        if (Dispatcher.CheckAccess())
+            EnsureScratchpadOverlayZOrder();
+        else
+            Dispatcher.BeginInvoke(EnsureScratchpadOverlayZOrder);
+    }
+
+    private void OnSettingsWindowFocusChanged()
+    {
+        // Defer one tick so Windows finishes its focus Z-order swap before we anchor DimOverlay underneath
+        Dispatcher.BeginInvoke(EnsureScratchpadOverlayZOrder);
+    }
+
     private void RefreshPersistentBarScratchpadBadges()
     {
         bool spEnabled = _config.Current.Scratchpad.Enabled;
@@ -514,6 +532,66 @@ public partial class App : System.Windows.Application
             bool openHere = _engine.IsScratchpadOpenOnMonitor(handle);
             int countHere = _engine.GetScratchpadWindowCount(handle);
             bar.UpdateScratchpadBadge(enabledHere, openHere, countHere);
+        }
+    }
+
+    private IntPtr FindLowestInteractiveTopmostHandle()
+    {
+        var interactive = new HashSet<IntPtr>(_engine.GetAllOpenScratchpadWindows());
+        if (_settingsWindow is { IsVisible: true })
+        {
+            IntPtr settingsHwnd = _settingsWindow.NativeHandle;
+            if (settingsHwnd != IntPtr.Zero)
+                interactive.Add(settingsHwnd);
+        }
+
+        if (interactive.Count == 0)
+            return IntPtr.Zero;
+
+        IntPtr lowest = IntPtr.Zero;
+        IntPtr cur = NativeMethods.GetTopWindow(IntPtr.Zero);
+        int safety = 0;
+
+        while (cur != IntPtr.Zero && safety++ < 256)
+        {
+            long exStyle = NativeMethods.GetWindowLongPtr(cur, NativeMethods.GWL_EXSTYLE).ToInt64();
+            if ((exStyle & NativeMethods.WS_EX_TOPMOST) == 0)
+                break;
+
+            if (interactive.Contains(cur))
+                lowest = cur;
+
+            cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDNEXT);
+        }
+
+        return lowest;
+    }
+
+    private void EnsureScratchpadOverlayZOrder()
+    {
+        var openMonitors = _engine.GetOpenScratchpadMonitors();
+        if (!_config.Current.Scratchpad.Enabled || openMonitors.Count == 0)
+        {
+            if (_settingsWindow is { IsVisible: true })
+                _settingsWindow.SetScratchpadTopmost(false);
+            return;
+        }
+
+        // Ensure Settings stays in the topmost band alongside scratchpad apps (without yanking it above a focused scratchpad window)
+        if (_settingsWindow is { IsVisible: true })
+            _settingsWindow.SetScratchpadTopmost(true, raiseToTop: false);
+
+        IntPtr lowestInteractive = FindLowestInteractiveTopmostHandle();
+
+        foreach (var (monHandle, dim) in _scratchpadDimOverlays)
+        {
+            if (dim.IsVisible)
+                dim.PlaceBehind(lowestInteractive);
+
+            if (_barsByMonitor.TryGetValue(monHandle, out var bar))
+                bar.BringToTopNoActivate();
+            if (_osdByMonitor.TryGetValue(monHandle, out var osd))
+                osd.BringToTopNoActivate();
         }
     }
 
@@ -528,25 +606,43 @@ public partial class App : System.Windows.Application
 
         if (!spCfg.Enabled || openMonitors.Count == 0)
         {
+            _scratchpadSuppressionTimer.Stop();
             foreach (var dim in _scratchpadDimOverlays.Values)
                 dim.HideDim();
 
-            if (_settingsWindow is { IsVisible: true, Topmost: true })
-                _settingsWindow.Topmost = false;
+            if (_settingsWindow is { IsVisible: true })
+                _settingsWindow.SetScratchpadTopmost(false);
             return;
         }
 
+        if (!_scratchpadSuppressionTimer.IsEnabled && (spCfg.HideOnFullscreenApps || spCfg.SuppressedProcesses.Count > 0))
+            _scratchpadSuppressionTimer.Start();
+        else if (_scratchpadSuppressionTimer.IsEnabled && !spCfg.HideOnFullscreenApps && spCfg.SuppressedProcesses.Count == 0)
+            _scratchpadSuppressionTimer.Stop();
+
         bool blockBg = spCfg.BlockBackgroundInteraction;
+
+        // Promote Settings into the topmost band BEFORE placing dim overlays so we can anchor overlays strictly beneath it
+        if (_settingsWindow is { IsVisible: true })
+            _settingsWindow.SetScratchpadTopmost(true, raiseToTop: false);
+
+        IntPtr lowestInteractive = FindLowestInteractiveTopmostHandle();
 
         foreach (var mon in _monitors.Monitors)
         {
             IntPtr monHandle = mon.Handle;
             bool isOpenHere = openMonitors.Contains(monHandle);
-            int dimPct = isOpenHere
-                ? (spCfg.DimActiveMonitor ? spCfg.ActiveMonitorDimOpacity : 0)
-                : (spCfg.DimOtherMonitors ? spCfg.OtherMonitorsDimOpacity : 0);
 
-            bool shouldShowOverlay = dimPct > 0 || blockBg;
+            // Never dim/block a non-active monitor running a fullscreen game or suppressed program
+            bool skipSuppressedOther = !isOpenHere && _engine.IsMonitorSuppressedForScratchpad(monHandle);
+
+            int dimPct = skipSuppressedOther
+                ? 0
+                : (isOpenHere
+                    ? (spCfg.DimActiveMonitor ? spCfg.ActiveMonitorDimOpacity : 0)
+                    : (spCfg.DimOtherMonitors ? spCfg.OtherMonitorsDimOpacity : 0));
+
+            bool shouldShowOverlay = !skipSuppressedOther && (dimPct > 0 || blockBg);
 
             if (shouldShowOverlay)
             {
@@ -561,7 +657,8 @@ public partial class App : System.Windows.Application
                     theme,
                     dimPct,
                     blockBg,
-                    blockBg ? () => _engine.RefocusActiveScratchpad(isOpenHere ? monHandle : IntPtr.Zero) : null);
+                    blockBg ? () => _engine.RefocusActiveScratchpad(isOpenHere ? monHandle : IntPtr.Zero) : null,
+                    lowestInteractive);
             }
             else if (_scratchpadDimOverlays.TryGetValue(monHandle, out var existing))
             {
@@ -570,16 +667,10 @@ public partial class App : System.Windows.Application
 
             if (isOpenHere)
                 _engine.RaiseOpenScratchpadWindows(monHandle);
-
-            if (_barsByMonitor.TryGetValue(monHandle, out var bar))
-                bar.BringToTopNoActivate();
-            if (_osdByMonitor.TryGetValue(monHandle, out var osd))
-                osd.BringToTopNoActivate();
         }
 
-        // Keep Settings usable above the input shield if the user is live-tuning Scratchpad options
-        if (blockBg && _settingsWindow is { IsVisible: true })
-            _settingsWindow.Topmost = true;
+        // Final exact pass so DimOverlay is guaranteed strictly below Settings & all open scratchpad apps
+        EnsureScratchpadOverlayZOrder();
     }
 
     private void ToggleScratchpad()
@@ -594,9 +685,13 @@ public partial class App : System.Windows.Application
         HandleScratchpadToggleResult(result);
     }
 
-    private void HandleScratchpadToggleResult((bool IsOpen, int WindowCount, bool Disabled)? result)
+    private void HandleScratchpadToggleResult((bool IsOpen, int WindowCount, bool Disabled, bool Suppressed)? result)
     {
         if (result is null)
+            return;
+
+        // Stay completely silent when suppressed by a fullscreen game or excluded program so we never interrupt gameplay
+        if (result.Value.Suppressed)
             return;
 
         if (result.Value.Disabled)
@@ -699,7 +794,10 @@ public partial class App : System.Windows.Application
         {
             if (_settingsWindow is { IsVisible: true })
             {
+                if (_engine.GetOpenScratchpadMonitors().Count > 0)
+                    _settingsWindow.SetScratchpadTopmost(true, raiseToTop: true);
                 _settingsWindow.OpenTab(initialTab, _availableUpdate);
+                EnsureScratchpadOverlayZOrder();
                 return;
             }
 
@@ -714,10 +812,20 @@ public partial class App : System.Windows.Application
                 PrepareForUpdateExit,
                 initialTab,
                 _availableUpdate);
-            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-            if (_config.Current.Scratchpad.BlockBackgroundInteraction && _engine.GetOpenScratchpadMonitors().Count > 0)
+            _settingsWindow.WindowFocusChanged += OnSettingsWindowFocusChanged;
+            _settingsWindow.Closed += (_, _) =>
+            {
+                _settingsWindow = null;
+                EnsureScratchpadOverlayZOrder();
+            };
+            if (_engine.GetOpenScratchpadMonitors().Count > 0)
                 _settingsWindow.Topmost = true;
             _settingsWindow.Show();
+            if (_engine.GetOpenScratchpadMonitors().Count > 0)
+            {
+                _settingsWindow.SetScratchpadTopmost(true, raiseToTop: true);
+                EnsureScratchpadOverlayZOrder();
+            }
         });
     }
 
@@ -827,6 +935,7 @@ public partial class App : System.Windows.Application
         foreach (var bar in _barsByMonitor.Values)
             bar.Close();
         _sessionSaveTimer?.Stop();
+        _scratchpadSuppressionTimer?.Stop();
         foreach (var overlay in _transitionOverlays.Values)
             overlay.Close();
         foreach (var dim in _scratchpadDimOverlays.Values)

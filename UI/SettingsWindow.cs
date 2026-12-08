@@ -64,6 +64,8 @@ public sealed class SettingsWindow : Window
     private readonly ConfigManager _configManager;
     private readonly MonitorManager _monitors;
     private readonly Func<AppConfig, List<string>> _onSaveAndApply;
+    public event Action? WindowFocusChanged;
+    public IntPtr NativeHandle => new WindowInteropHelper(this).Handle;
     private readonly Action? _onPrepareExitForUpdate;
     private readonly CancellationTokenSource _updateCts = new();
     private UpdateInfo? _latestUpdateInfo;
@@ -165,6 +167,15 @@ public sealed class SettingsWindow : Window
     // Scratchpad tab controls
     private readonly ToggleButton _scratchpadEnabledToggle;
     private readonly ToggleButton _scratchpadBlockBgToggle;
+    private readonly ToggleButton _scratchpadHideFullscreenToggle;
+    private readonly List<string> _scratchpadSuppressedProcs;
+    private readonly TextBox _scratchpadSuppressProcBox;
+    private readonly Button _addScratchpadSuppressBtn;
+    private readonly StackPanel _scratchpadSuppressedListPanel;
+    private readonly List<Border> _scratchpadSuppressedRows = [];
+    private readonly List<TextBlock> _scratchpadSuppressedTexts = [];
+    private readonly List<Button> _scratchpadSuppressedRemoveBtns = [];
+    private readonly List<Border> _scratchpadQuickAddChips = [];
     private readonly Slider _scratchpadWindowOpacitySlider;
     private readonly TextBlock _scratchpadWindowOpacityBadgeText;
     private readonly Border _scratchpadWindowOpacityBadge;
@@ -449,6 +460,25 @@ public sealed class SettingsWindow : Window
         // Scratchpad controls
         _scratchpadEnabledToggle = CreateToggleSwitch(cfg.Scratchpad.Enabled);
         _scratchpadBlockBgToggle = CreateToggleSwitch(cfg.Scratchpad.BlockBackgroundInteraction);
+        _scratchpadHideFullscreenToggle = CreateToggleSwitch(cfg.Scratchpad.HideOnFullscreenApps);
+        _scratchpadSuppressedProcs = cfg.Scratchpad.SuppressedProcesses
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _scratchpadSuppressProcBox = CreateTextBox(string.Empty, "Process name without .exe, e.g. cs2, vlc, obs64");
+        _scratchpadSuppressProcBox.Width = 210;
+        _scratchpadSuppressProcBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                AddScratchpadSuppressedProcess(_scratchpadSuppressProcBox.Text);
+            }
+        };
+        _addScratchpadSuppressBtn = CreateRoundedButton("Add Program", VectorIcons.Check);
+        _addScratchpadSuppressBtn.Padding = new Thickness(12, 6, 12, 6);
+        _addScratchpadSuppressBtn.Click += (_, _) => AddScratchpadSuppressedProcess(_scratchpadSuppressProcBox.Text);
+        _scratchpadSuppressedListPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
 
         _scratchpadWindowOpacitySlider = new Slider
         {
@@ -819,6 +849,9 @@ public sealed class SettingsWindow : Window
             Surfaces.NotifyChanged();
         };
 
+        Activated += (_, _) => WindowFocusChanged?.Invoke();
+        Deactivated += (_, _) => WindowFocusChanged?.Invoke();
+
         SourceInitialized += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -835,6 +868,49 @@ public sealed class SettingsWindow : Window
             Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/app.ico"));
         }
         catch { }
+    }
+
+
+    public void SetScratchpadTopmost(bool topmost, bool raiseToTop = false)
+    {
+        IntPtr hwnd = NativeHandle;
+        if (topmost)
+        {
+            if (!Topmost)
+                Topmost = true;
+
+            if (hwnd != IntPtr.Zero)
+            {
+                long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+                bool alreadyTopmost = (ex & NativeMethods.WS_EX_TOPMOST) != 0;
+                if (raiseToTop || !alreadyTopmost)
+                {
+                    NativeMethods.SetWindowPos(
+                        hwnd,
+                        NativeMethods.HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
+        }
+        else
+        {
+            if (Topmost)
+                Topmost = false;
+
+            if (hwnd != IntPtr.Zero)
+            {
+                long ex = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+                if ((ex & NativeMethods.WS_EX_TOPMOST) != 0)
+                {
+                    NativeMethods.SetWindowPos(
+                        hwnd,
+                        NativeMethods.HWND_NOTOPMOST,
+                        0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
+        }
     }
 
     private void ApplyWindowBackdrop()
@@ -1482,6 +1558,15 @@ public sealed class SettingsWindow : Window
             "Opacity of the dim overlay placed on non-active displays when Dim Other Monitors is enabled.",
             spOthersDimStack));
 
+        scratchpadPage.Children.Add(CreateGroupHeader("Fullscreen & Program Exclusions"));
+
+        scratchpadPage.Children.Add(CreateSettingCard(
+            "Hide on Fullscreen Apps & Games",
+            "Prevent the scratchpad from appearing (and auto-hide it) whenever a fullscreen game or video is active.",
+            _scratchpadHideFullscreenToggle));
+
+        scratchpadPage.Children.Add(BuildScratchpadSuppressedAppsCard());
+
         scratchpadPage.Children.Add(CreateGroupHeader("Scratchpad Shortcuts (click box and press combo)"));
         scratchpadPage.Children.Add(CreateSettingCard(
             "Toggle Scratchpad",
@@ -1965,6 +2050,10 @@ public sealed class SettingsWindow : Window
 
             _pinnedProcsBox.Text = string.Join(", ", cfg.Rules.PinnedProcesses);
             _ignoredProcsBox.Text = string.Join(", ", cfg.Rules.IgnoredProcesses);
+            _scratchpadHideFullscreenToggle.IsChecked = cfg.Scratchpad.HideOnFullscreenApps;
+            _scratchpadSuppressedProcs.Clear();
+            _scratchpadSuppressedProcs.AddRange(cfg.Scratchpad.SuppressedProcesses);
+            RebuildScratchpadSuppressedList();
         }
         finally
         {
@@ -1974,6 +2063,199 @@ public sealed class SettingsWindow : Window
         CancelEditWorkspaceRule(clearStatus: false);
         RebuildWorkspaceRulesList();
         ApplyThemeInPlace();
+    }
+
+    private Border BuildScratchpadSuppressedAppsCard()
+    {
+        var title = new TextBlock { Text = "Hide Scratchpad for Specific Programs", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
+        var desc = new TextBlock
+        {
+            Text = "Whenever any program in this list is actively visible on screen, the scratchpad stays hidden and cannot be summoned. Changes auto-save immediately.",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 10)
+        };
+        _primaryLabels.Add(title);
+        _secondaryLabels.Add(desc);
+
+        var inputRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        _scratchpadSuppressProcBox.Margin = new Thickness(0, 0, 8, 6);
+        _addScratchpadSuppressBtn.Margin = new Thickness(0, 0, 0, 6);
+        inputRow.Children.Add(_scratchpadSuppressProcBox);
+        inputRow.Children.Add(_addScratchpadSuppressBtn);
+
+        RebuildScratchpadSuppressedList();
+
+        var quickWrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var tracker = new WindowTracker();
+        var runningNames = tracker.GetVisibleManageableWindows()
+            .Select(w => WindowTracker.GetProcessName(w.Hwnd))
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n)
+            .Take(10)
+            .ToList();
+
+        if (runningNames.Count > 0)
+        {
+            var quickLbl = new TextBlock
+            {
+                Text = "Quick-add running:",
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 5)
+            };
+            _secondaryLabels.Add(quickLbl);
+            quickWrap.Children.Add(quickLbl);
+
+            foreach (var proc in runningNames)
+            {
+                string captured = proc;
+                var txt = new TextBlock { Text = $"+ {captured}", FontSize = 11, FontWeight = FontWeights.Medium };
+                _secondaryLabels.Add(txt);
+                var chip = new Border
+                {
+                    CornerRadius = new CornerRadius(11),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(9, 3, 9, 3),
+                    Margin = new Thickness(0, 0, 6, 5),
+                    Cursor = Cursors.Hand,
+                    ToolTip = $"Click to add '{captured}' to Scratchpad exclusions",
+                    Child = txt
+                };
+                chip.MouseLeftButtonUp += (_, _) => AddScratchpadSuppressedProcess(captured);
+                _scratchpadQuickAddChips.Add(chip);
+                quickWrap.Children.Add(chip);
+            }
+        }
+
+        var stack = new StackPanel
+        {
+            Children = { title, desc, inputRow, _scratchpadSuppressedListPanel }
+        };
+        if (quickWrap.Children.Count > 0)
+            stack.Children.Add(quickWrap);
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 13, 16, 13),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = stack
+        };
+        _settingCards.Add(card);
+        return card;
+    }
+
+    private void AddScratchpadSuppressedProcess(string rawInput)
+    {
+        string raw = (rawInput ?? string.Empty).Trim();
+        if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            raw = raw[..^4].Trim();
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            _statusText.Text = "Enter a process name (e.g. cs2, vlc, obs64) first.";
+            return;
+        }
+
+        if (!_scratchpadSuppressedProcs.Contains(raw, StringComparer.OrdinalIgnoreCase))
+            _scratchpadSuppressedProcs.Add(raw);
+
+        _scratchpadSuppressProcBox.Text = string.Empty;
+        RebuildScratchpadSuppressedList();
+        ApplyThemeInPlace();
+        AutoSaveScratchpadSuppression($"Added '{raw}' to Scratchpad exclusions (auto-saved).");
+    }
+
+    private void RebuildScratchpadSuppressedList()
+    {
+        _scratchpadSuppressedListPanel.Children.Clear();
+        _scratchpadSuppressedRows.Clear();
+        _scratchpadSuppressedTexts.Clear();
+        _scratchpadSuppressedRemoveBtns.Clear();
+
+        if (_scratchpadSuppressedProcs.Count == 0)
+        {
+            var emptyTxt = new TextBlock
+            {
+                Text = "No excluded programs added yet.",
+                FontSize = 11.5,
+                Margin = new Thickness(2, 2, 0, 0)
+            };
+            _scratchpadSuppressedTexts.Add(emptyTxt);
+            _scratchpadSuppressedListPanel.Children.Add(emptyTxt);
+            return;
+        }
+
+        foreach (var proc in _scratchpadSuppressedProcs.OrderBy(s => s, StringComparer.OrdinalIgnoreCase))
+        {
+            string captured = proc;
+
+            var rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var nameTxt = new TextBlock
+            {
+                Text = captured,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _scratchpadSuppressedTexts.Add(nameTxt);
+
+            var removeBtn = CreateRoundedButton("Remove");
+            removeBtn.Padding = new Thickness(10, 4, 10, 4);
+            removeBtn.FontSize = 11;
+            removeBtn.Click += (_, _) =>
+            {
+                _scratchpadSuppressedProcs.RemoveAll(s => s.Equals(captured, StringComparison.OrdinalIgnoreCase));
+                RebuildScratchpadSuppressedList();
+                ApplyThemeInPlace();
+                AutoSaveScratchpadSuppression($"Removed '{captured}' from Scratchpad exclusions (auto-saved).");
+            };
+            _scratchpadSuppressedRemoveBtns.Add(removeBtn);
+
+            Grid.SetColumn(nameTxt, 0);
+            Grid.SetColumn(removeBtn, 1);
+            rowGrid.Children.Add(nameTxt);
+            rowGrid.Children.Add(removeBtn);
+
+            var rowBorder = new Border
+            {
+                CornerRadius = new CornerRadius(UiTokens.RadiusControl),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 7, 10, 7),
+                Margin = new Thickness(0, 0, 0, 6),
+                Child = rowGrid
+            };
+            _scratchpadSuppressedRows.Add(rowBorder);
+            _scratchpadSuppressedListPanel.Children.Add(rowBorder);
+        }
+    }
+
+    private void AutoSaveScratchpadSuppression(string statusMessage)
+    {
+        var updated = _configManager.Current.Clone();
+        updated.Scratchpad.HideOnFullscreenApps = _scratchpadHideFullscreenToggle.IsChecked ?? true;
+        updated.Scratchpad.SuppressedProcesses = [.. _scratchpadSuppressedProcs];
+
+        var warnings = _onSaveAndApply(updated);
+        ThemeManager.ApplyToApplicationResources(_selectedTheme);
+
+        if (warnings.Count == 0)
+        {
+            _statusText.Foreground = ThemePalette.Brush(_theme.Accent);
+            _statusText.Text = statusMessage;
+        }
+        else
+        {
+            _statusText.Foreground = new SolidColorBrush(Color.FromRgb(235, 145, 50));
+            _statusText.Text = $"{statusMessage} (warnings: {string.Join("; ", warnings)})";
+        }
     }
 
     private Border BuildWorkspaceAppRulesCard()
@@ -2971,6 +3253,27 @@ public sealed class SettingsWindow : Window
         _addWorkspaceRuleBtn.Foreground = accentTextBrush;
         _addWorkspaceRuleBtn.Background = accentBrush;
         _addWorkspaceRuleBtn.BorderBrush = accentBrush;
+        _addScratchpadSuppressBtn.Foreground = accentTextBrush;
+        _addScratchpadSuppressBtn.Background = accentBrush;
+        _addScratchpadSuppressBtn.BorderBrush = accentBrush;
+        foreach (var row in _scratchpadSuppressedRows)
+        {
+            row.Background = ctrlBg;
+            row.BorderBrush = ctrlBorder;
+        }
+        foreach (var t in _scratchpadSuppressedTexts)
+            t.Foreground = _scratchpadSuppressedProcs.Count == 0 ? secondaryBrush : primaryBrush;
+        foreach (var btn in _scratchpadSuppressedRemoveBtns)
+        {
+            btn.Foreground = primaryBrush;
+            btn.Background = secBtnBg;
+            btn.BorderBrush = surfaceBorder;
+        }
+        foreach (var chip in _scratchpadQuickAddChips)
+        {
+            chip.Background = ctrlBg;
+            chip.BorderBrush = ctrlBorder;
+        }
 
         var editingRowBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 24));
         foreach (var (row, procName) in _workspaceRuleRows)
@@ -3203,6 +3506,8 @@ public sealed class SettingsWindow : Window
                 DimOtherMonitors = _scratchpadDimOthersToggle.IsChecked ?? false,
                 OtherMonitorsDimOpacity = (int)Math.Round(_scratchpadOthersDimSlider.Value),
                 BlockBackgroundInteraction = _scratchpadBlockBgToggle.IsChecked ?? false,
+                HideOnFullscreenApps = _scratchpadHideFullscreenToggle.IsChecked ?? true,
+                SuppressedProcesses = [.. _scratchpadSuppressedProcs],
                 DisabledMonitors = disabledScratchpadMonitors
             },
             Updates = new UpdateConfig
@@ -3274,6 +3579,10 @@ public sealed class SettingsWindow : Window
         _scratchpadDimOthersToggle.IsChecked = def.Scratchpad.DimOtherMonitors;
         _scratchpadOthersDimSlider.Value = def.Scratchpad.OtherMonitorsDimOpacity;
         _scratchpadBlockBgToggle.IsChecked = def.Scratchpad.BlockBackgroundInteraction;
+        _scratchpadHideFullscreenToggle.IsChecked = def.Scratchpad.HideOnFullscreenApps;
+        _scratchpadSuppressedProcs.Clear();
+        _scratchpadSuppressProcBox.Text = string.Empty;
+        RebuildScratchpadSuppressedList();
         _toggleScratchpadBox.Text = def.Keybinds.ToggleScratchpad;
         _moveScratchpadBox.Text = def.Keybinds.MoveToScratchpad;
         SelectComboValue(_switchModCombo, def.Keybinds.SwitchModifier);
