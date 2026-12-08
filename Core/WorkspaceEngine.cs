@@ -1453,20 +1453,17 @@ public sealed class WorkspaceEngine
     public List<MonitorState> GetToastTargetMonitors(IntPtr preferredMonitorHandle, ScratchpadMode? modeOverride = null)
     {
         SyncMonitors();
-        var effectiveMode = modeOverride ?? _scratchpadConfig.Mode;
 
-        if (effectiveMode == ScratchpadMode.Global)
-        {
-            var enabled = _monitors.Monitors
-                .Where(m => !IsScratchpadMonitorDisabled(m.Handle))
-                .ToList();
-            return enabled.Count > 0 ? enabled : [.. _monitors.Monitors];
-        }
+        IntPtr targetHandle = IntPtr.Zero;
+        if (NativeMethods.GetCursorPos(out var pt))
+            targetHandle = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
 
-        var mon = preferredMonitorHandle != IntPtr.Zero
-            ? _monitors.GetMonitorByHandle(preferredMonitorHandle)
-            : _monitors.GetMonitorByHandle(_monitors.GetActiveMonitor(TargetMode));
+        if (targetHandle == IntPtr.Zero)
+            targetHandle = preferredMonitorHandle != IntPtr.Zero
+                ? preferredMonitorHandle
+                : _monitors.GetActiveMonitor(TargetMode);
 
+        var mon = _monitors.GetMonitorByHandle(targetHandle);
         return mon is not null ? [mon] : [];
     }
 

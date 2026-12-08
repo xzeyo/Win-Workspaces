@@ -1648,7 +1648,7 @@ public sealed class SettingsWindow : Window
 
         scratchpadPage.Children.Add(CreateSettingCard(
             "Show Mini Toast When Unavailable",
-            "Display a brief, non-activating mini toast on screen if the scratchpad cannot open (fullscreen app, excluded program, disabled, or empty). Follows Independent / Global mode.",
+            "Display a brief, non-activating mini toast on the monitor under your mouse cursor if the scratchpad cannot open (fullscreen app, excluded program, disabled, or empty).",
             _scratchpadShowToastToggle));
 
         var toastPosGrid = new Grid { Width = 248, Height = 96 };
@@ -1713,7 +1713,7 @@ public sealed class SettingsWindow : Window
 
         scratchpadPage.Children.Add(CreateSettingCard(
             "Test Mini Toast",
-            "Preview your current position, size, opacity, and Independent/Global scope live on screen.",
+            "Preview your current position, size, duration, and opacity live on the monitor under your cursor.",
             _previewToastBtn));
 
         scratchpadPage.Children.Add(CreateGroupHeader("Scratchpad Shortcuts (click box and press combo)"));
