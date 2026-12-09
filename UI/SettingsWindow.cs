@@ -235,7 +235,10 @@ public sealed class SettingsWindow : Window
     private readonly List<TextBlock> _workspaceRuleSecondaryTexts = [];
     private readonly List<Border> _workspaceRuleBadges = [];
     private readonly List<TextBlock> _workspaceRuleBadgeTexts = [];
+    private readonly List<(Border Pill, TextBlock Label, bool IsAutoSwitch)> _workspaceRuleModePills = [];
     private readonly List<Button> _workspaceRuleActionButtons = [];
+    private TextBlock? _ruleSwitchLabel;
+    private bool _defaultRuleSwitchToWorkspace;
     private readonly List<(string Label, string DeviceName)> _monitorRuleChoices = [];
     private readonly DispatcherTimer _rulesAutoSaveTimer;
     private string? _editingRuleOriginalProcess;
@@ -706,7 +709,10 @@ public sealed class SettingsWindow : Window
             _ruleMonitorCombo.Items.Add(choice.Label);
         _ruleMonitorCombo.SelectedIndex = 0;
 
-        _ruleSwitchToggle = CreateToggleSwitch(true);
+        _defaultRuleSwitchToWorkspace = cfg.Rules.SwitchToWorkspaceOnOpen;
+        _ruleSwitchToggle = CreateToggleSwitch(_defaultRuleSwitchToWorkspace);
+        _ruleSwitchToggle.Checked += (_, _) => OnRuleSwitchToggleChanged();
+        _ruleSwitchToggle.Unchecked += (_, _) => OnRuleSwitchToggleChanged();
 
         _addWorkspaceRuleBtn = CreateRoundedButton("Pin App", VectorIcons.Pin);
         _addWorkspaceRuleBtn.Padding = new Thickness(12, 6, 12, 6);
@@ -2140,6 +2146,7 @@ public sealed class SettingsWindow : Window
 
         updated.Rules = new WindowRulesConfig
         {
+            SwitchToWorkspaceOnOpen = _defaultRuleSwitchToWorkspace,
             PinnedProcesses = ParseList(_pinnedProcsBox.Text),
             IgnoredProcesses = ParseList(_ignoredProcsBox.Text),
             WorkspaceApps = _workspaceAppRules
@@ -2197,6 +2204,9 @@ public sealed class SettingsWindow : Window
                 });
             }
 
+            _defaultRuleSwitchToWorkspace = cfg.Rules.SwitchToWorkspaceOnOpen;
+            if (_editingRuleOriginalProcess is null)
+                _ruleSwitchToggle.IsChecked = _defaultRuleSwitchToWorkspace;
             _pinnedProcsBox.Text = string.Join(", ", cfg.Rules.PinnedProcesses);
             _ignoredProcsBox.Text = string.Join(", ", cfg.Rules.IgnoredProcesses);
             _scratchpadHideFullscreenToggle.IsChecked = cfg.Scratchpad.HideOnFullscreenApps;
@@ -2435,16 +2445,16 @@ public sealed class SettingsWindow : Window
         inputRow.Children.Add(_cancelEditRuleBtn);
 
         var switchRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 4) };
-        var switchLbl = new TextBlock
+        _ruleSwitchLabel = new TextBlock
         {
-            Text = "Switch to workspace when app opens (off = send silently in background)",
+            Text = "Switch to workspace when pinned app opens (off = send silently in background)",
             FontSize = 11.5,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(10, 0, 0, 0)
         };
-        _secondaryLabels.Add(switchLbl);
+        _secondaryLabels.Add(_ruleSwitchLabel);
         switchRow.Children.Add(_ruleSwitchToggle);
-        switchRow.Children.Add(switchLbl);
+        switchRow.Children.Add(_ruleSwitchLabel);
 
         RebuildWorkspaceRulesList();
 
@@ -2461,6 +2471,66 @@ public sealed class SettingsWindow : Window
         };
         _settingCards.Add(card);
         return card;
+    }
+
+    private void OnRuleSwitchToggleChanged()
+    {
+        if (_suppressRulesAutoSave || !IsLoaded)
+            return;
+
+        if (_editingRuleOriginalProcess is null)
+        {
+            _defaultRuleSwitchToWorkspace = _ruleSwitchToggle.IsChecked ?? true;
+            AutoSaveRules(_defaultRuleSwitchToWorkspace
+                ? "Default for new pinned apps: Auto-switch (auto-saved)."
+                : "Default for new pinned apps: Silent in background (auto-saved).");
+        }
+    }
+
+    private void CommitPendingRuleEditIfAny()
+    {
+        if (_editingRuleOriginalProcess is null)
+            return;
+
+        string raw = _ruleProcBox.Text.Trim();
+        if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            raw = raw[..^4].Trim();
+
+        if (string.IsNullOrWhiteSpace(raw))
+            return;
+
+        int ws = Math.Clamp(_ruleWorkspaceCombo.SelectedIndex + 1, 1, _selectedWorkspaceCount);
+        int monIdx = Math.Clamp(_ruleMonitorCombo.SelectedIndex, 0, Math.Max(0, _monitorRuleChoices.Count - 1));
+        string monDevice = _monitorRuleChoices.Count > 0 ? _monitorRuleChoices[monIdx].DeviceName : string.Empty;
+        bool switchOnOpen = _ruleSwitchToggle.IsChecked ?? _defaultRuleSwitchToWorkspace;
+
+        _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(_editingRuleOriginalProcess, StringComparison.OrdinalIgnoreCase));
+        _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(raw, StringComparison.OrdinalIgnoreCase));
+        _workspaceAppRules.Add(new AppWorkspaceRule
+        {
+            ProcessName = raw,
+            Workspace = ws,
+            MonitorDeviceName = monDevice,
+            SwitchToWorkspace = switchOnOpen
+        });
+
+        _editingRuleOriginalProcess = null;
+        _ruleProcBox.Text = string.Empty;
+        SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, 1);
+        if (_ruleMonitorCombo.Items.Count > 0)
+            _ruleMonitorCombo.SelectedIndex = 0;
+
+        _suppressRulesAutoSave = true;
+        try { _ruleSwitchToggle.IsChecked = _defaultRuleSwitchToWorkspace; }
+        finally { _suppressRulesAutoSave = false; }
+
+        if (_ruleSwitchLabel is not null)
+            _ruleSwitchLabel.Text = "Switch to workspace when pinned app opens (off = send silently in background)";
+
+        SetRoundedButtonContent(_addWorkspaceRuleBtn, "Pin App", VectorIcons.Pin);
+        _cancelEditRuleBtn.Visibility = Visibility.Collapsed;
+        RebuildWorkspaceRulesList();
+        ApplyThemeInPlace();
     }
 
     private void BeginEditWorkspaceRule(AppWorkspaceRule rule)
@@ -2481,7 +2551,13 @@ public sealed class SettingsWindow : Window
             }
         }
         _ruleMonitorCombo.SelectedIndex = monIdx;
-        _ruleSwitchToggle.IsChecked = rule.SwitchToWorkspace;
+
+        _suppressRulesAutoSave = true;
+        try { _ruleSwitchToggle.IsChecked = rule.SwitchToWorkspace; }
+        finally { _suppressRulesAutoSave = false; }
+
+        if (_ruleSwitchLabel is not null)
+            _ruleSwitchLabel.Text = $"Switch to workspace when '{rule.ProcessName}' opens (off = send silently in background)";
 
         SetRoundedButtonContent(_addWorkspaceRuleBtn, "Update Rule", VectorIcons.Check);
         _cancelEditRuleBtn.Visibility = Visibility.Visible;
@@ -2503,7 +2579,13 @@ public sealed class SettingsWindow : Window
         SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, 1);
         if (_ruleMonitorCombo.Items.Count > 0)
             _ruleMonitorCombo.SelectedIndex = 0;
-        _ruleSwitchToggle.IsChecked = true;
+
+        _suppressRulesAutoSave = true;
+        try { _ruleSwitchToggle.IsChecked = _defaultRuleSwitchToWorkspace; }
+        finally { _suppressRulesAutoSave = false; }
+
+        if (_ruleSwitchLabel is not null)
+            _ruleSwitchLabel.Text = "Switch to workspace when pinned app opens (off = send silently in background)";
 
         SetRoundedButtonContent(_addWorkspaceRuleBtn, "Pin App", VectorIcons.Pin);
         _cancelEditRuleBtn.Visibility = Visibility.Collapsed;
@@ -2535,11 +2617,13 @@ public sealed class SettingsWindow : Window
         int ws = Math.Clamp(_ruleWorkspaceCombo.SelectedIndex + 1, 1, _selectedWorkspaceCount);
         int monIdx = Math.Clamp(_ruleMonitorCombo.SelectedIndex, 0, Math.Max(0, _monitorRuleChoices.Count - 1));
         string monDevice = _monitorRuleChoices.Count > 0 ? _monitorRuleChoices[monIdx].DeviceName : string.Empty;
-        bool switchOnOpen = _ruleSwitchToggle.IsChecked ?? true;
+        bool switchOnOpen = _ruleSwitchToggle.IsChecked ?? _defaultRuleSwitchToWorkspace;
 
         bool wasEdit = _editingRuleOriginalProcess is not null;
         if (wasEdit)
             _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(_editingRuleOriginalProcess, StringComparison.OrdinalIgnoreCase));
+        else
+            _defaultRuleSwitchToWorkspace = switchOnOpen;
 
         _workspaceAppRules.RemoveAll(r => r.ProcessName.Equals(raw, StringComparison.OrdinalIgnoreCase));
         _workspaceAppRules.Add(new AppWorkspaceRule
@@ -2555,16 +2639,25 @@ public sealed class SettingsWindow : Window
         SyncWorkspaceRuleDropdown(_selectedWorkspaceCount, 1);
         if (_ruleMonitorCombo.Items.Count > 0)
             _ruleMonitorCombo.SelectedIndex = 0;
-        _ruleSwitchToggle.IsChecked = true;
+
+        // Preserve user's toggle preference instead of snapping it back to ON
+        _suppressRulesAutoSave = true;
+        try { _ruleSwitchToggle.IsChecked = _defaultRuleSwitchToWorkspace; }
+        finally { _suppressRulesAutoSave = false; }
+
+        if (_ruleSwitchLabel is not null)
+            _ruleSwitchLabel.Text = "Switch to workspace when pinned app opens (off = send silently in background)";
+
         SetRoundedButtonContent(_addWorkspaceRuleBtn, "Pin App", VectorIcons.Pin);
         _cancelEditRuleBtn.Visibility = Visibility.Collapsed;
 
         RebuildWorkspaceRulesList();
         ApplyThemeInPlace();
 
+        string modeLabel = switchOnOpen ? "Auto-switch" : "Silent";
         string msg = wasEdit
-            ? $"Updated '{raw}' → Workspace {ws} (auto-saved)."
-            : $"Pinned '{raw}' → Workspace {ws} (auto-saved).";
+            ? $"Updated '{raw}' → Workspace {ws} ({modeLabel}, auto-saved)."
+            : $"Pinned '{raw}' → Workspace {ws} ({modeLabel}, auto-saved).";
         AutoSaveRules(msg, syncWorkspaceCount: true);
     }
 
@@ -2576,6 +2669,7 @@ public sealed class SettingsWindow : Window
         _workspaceRuleSecondaryTexts.Clear();
         _workspaceRuleBadges.Clear();
         _workspaceRuleBadgeTexts.Clear();
+        _workspaceRuleModePills.Clear();
         _workspaceRuleActionButtons.Clear();
 
         if (_workspaceAppRules.Count == 0)
@@ -2640,18 +2734,57 @@ public sealed class SettingsWindow : Window
             _workspaceRuleBadgeTexts.Add(wsBadgeText);
 
             string monLabel = FormatRuleMonitorLabel(rule.MonitorDeviceName);
-            string actionLabel = rule.SwitchToWorkspace ? "Auto-switch" : "Silent";
             var metaText = new TextBlock
             {
-                Text = $"  ·  {monLabel}  ·  {actionLabel}",
+                Text = $"  ·  {monLabel}",
                 FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center
             };
             _workspaceRuleSecondaryTexts.Add(metaText);
 
+            bool isAutoSwitch = rule.SwitchToWorkspace;
+            var modePillText = new TextBlock
+            {
+                Text = isAutoSwitch ? "Auto-switch" : "Silent",
+                FontSize = 10.5,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var modePill = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                ToolTip = isAutoSwitch
+                    ? "Auto-switches to this workspace when opened · Click to switch to Silent"
+                    : "Sends silently in background · Click to enable Auto-switch",
+                Child = modePillText
+            };
+            modePill.MouseLeftButtonDown += (_, e) => e.Handled = true;
+            modePill.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                captured.SwitchToWorkspace = !captured.SwitchToWorkspace;
+                if (_editingRuleOriginalProcess is not null
+                    && _editingRuleOriginalProcess.Equals(captured.ProcessName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _suppressRulesAutoSave = true;
+                    try { _ruleSwitchToggle.IsChecked = captured.SwitchToWorkspace; }
+                    finally { _suppressRulesAutoSave = false; }
+                }
+                RebuildWorkspaceRulesList();
+                ApplyThemeInPlace();
+                AutoSaveRules($"'{captured.ProcessName}': {(captured.SwitchToWorkspace ? "Auto-switch" : "Silent")} (auto-saved).");
+            };
+            _workspaceRuleModePills.Add((modePill, modePillText, isAutoSwitch));
+
             leftPanel.Children.Add(procText);
             leftPanel.Children.Add(wsBadge);
             leftPanel.Children.Add(metaText);
+            leftPanel.Children.Add(modePill);
 
             var actionButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
@@ -3510,6 +3643,14 @@ public sealed class SettingsWindow : Window
             b.Background = ruleBadgeBg;
         foreach (var t in _workspaceRuleBadgeTexts)
             t.Foreground = accentBrush;
+        var modeActiveBg = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 26));
+        var modeActiveBorder = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 95));
+        foreach (var (pill, label, isAuto) in _workspaceRuleModePills)
+        {
+            pill.Background = isAuto ? modeActiveBg : secBtnBg;
+            pill.BorderBrush = isAuto ? modeActiveBorder : ctrlBorder;
+            label.Foreground = isAuto ? accentBrush : secondaryBrush;
+        }
         foreach (var btn in _workspaceRuleActionButtons)
         {
             btn.Foreground = primaryBrush;
@@ -3641,6 +3782,9 @@ public sealed class SettingsWindow : Window
 
     private void SaveAndApply()
     {
+        CommitPendingRuleEditIfAny();
+        _defaultRuleSwitchToWorkspace = _ruleSwitchToggle.IsChecked ?? _defaultRuleSwitchToWorkspace;
+
         var disabledMonitors = _monitorToggles
             .Where(kv => kv.Value.IsChecked != true)
             .Select(kv => kv.Key)
@@ -3701,6 +3845,7 @@ public sealed class SettingsWindow : Window
             },
             Rules = new WindowRulesConfig
             {
+                SwitchToWorkspaceOnOpen = _defaultRuleSwitchToWorkspace,
                 PinnedProcesses = ParseList(_pinnedProcsBox.Text),
                 IgnoredProcesses = ParseList(_ignoredProcsBox.Text),
                 WorkspaceApps = _workspaceAppRules
@@ -3829,6 +3974,7 @@ public sealed class SettingsWindow : Window
         _suppressRulesAutoSave = true;
         try
         {
+            _defaultRuleSwitchToWorkspace = def.Rules.SwitchToWorkspaceOnOpen;
             _pinnedProcsBox.Text = string.Empty;
             _ignoredProcsBox.Text = string.Empty;
             _workspaceAppRules.Clear();

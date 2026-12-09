@@ -80,6 +80,7 @@ public sealed class AppConfig
         },
         Rules = new WindowRulesConfig
         {
+            SwitchToWorkspaceOnOpen = Rules.SwitchToWorkspaceOnOpen,
             IgnoredProcesses = [.. Rules.IgnoredProcesses],
             PinnedProcesses = [.. Rules.PinnedProcesses],
             WorkspaceApps = Rules.WorkspaceApps
@@ -229,6 +230,7 @@ public sealed class AppWorkspaceRule
 
 public sealed class WindowRulesConfig
 {
+    public bool SwitchToWorkspaceOnOpen { get; set; } = true;
     public List<string> IgnoredProcesses { get; set; } = [];
     public List<string> PinnedProcesses { get; set; } = [];
     public List<AppWorkspaceRule> WorkspaceApps { get; set; } = [];

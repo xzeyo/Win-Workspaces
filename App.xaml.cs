@@ -206,21 +206,25 @@ public partial class App : System.Windows.Application
         var (procName, _, monDevice, ws) = active.Value;
         var rules = _config.Current.Rules.WorkspaceApps;
         rules.RemoveAll(r => r.ProcessName.Equals(procName, StringComparison.OrdinalIgnoreCase));
+        bool autoSwitch = _config.Current.Rules.SwitchToWorkspaceOnOpen;
         rules.Add(new AppWorkspaceRule
         {
             ProcessName = procName,
             Workspace = ws,
             MonitorDeviceName = monDevice,
-            SwitchToWorkspace = true
+            SwitchToWorkspace = autoSwitch
         });
 
         _config.Save(_config.Current, notify: false);
         ApplyConfiguration(_config.Current);
         _settingsWindow?.RefreshRulesFromConfig();
+        string behavior = autoSwitch
+            ? $"Opening it will automatically switch to Workspace {ws}."
+            : $"Opening it will route silently to Workspace {ws}.";
         _trayIcon.ShowBalloonTip(
             2200,
             "Workspaces",
-            $"Pinned {procName} to Workspace {ws}. Opening it will automatically switch to Workspace {ws}.",
+            $"Pinned {procName} to Workspace {ws}. {behavior}",
             Forms.ToolTipIcon.Info);
     }
 

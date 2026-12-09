@@ -2404,49 +2404,102 @@ public sealed class WorkspaceEngine
             }
         }
 
-        // PATH A: An already-tracked hidden window was externally unhidden or focused (e.g. Start Menu re-launch of Spotify/Discord/Chrome)
+        // PATH A: An already-tracked hidden window woke up externally (e.g. Start Menu, tray, or background app event).
+        // ONLY apps explicitly pinned to a workspace rule with SwitchToWorkspace = true may auto-switch workspaces.
         if (_hiddenWindows.Contains(hwnd) && _windowMap.TryGetValue(hwnd, out var mapped))
         {
-            bool externallyActivated = NativeMethods.IsWindowVisible(hwnd) || NativeMethods.GetForegroundWindow() == hwnd;
+            bool isForeground = NativeMethods.GetForegroundWindow() == hwnd;
+            bool externallyActivated = NativeMethods.IsWindowVisible(hwnd) || isForeground;
             if (!externallyActivated)
                 return (false, false);
 
-            _hiddenWindows.Remove(hwnd);
+            SyncMonitors();
+            string? proc = WindowTracker.GetProcessName(hwnd);
+            AppWorkspaceRule? existingRule = (!string.IsNullOrEmpty(proc) && _workspaceAppRules.TryGetValue(proc, out var matchedRule))
+                ? matchedRule
+                : null;
 
-            if (IsMonitorDisabled(mapped.Monitor))
+            // Unpinned apps NEVER trigger an automatic workspace switch
+            if (existingRule is null)
             {
+                if (isForeground)
+                {
+                    // User deliberately activated an unpinned app on the current workspace -> adopt it here without switching
+                    _hiddenWindows.Remove(hwnd);
+                    IntPtr liveMon = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+                    if (liveMon == IntPtr.Zero) liveMon = mapped.Monitor;
+
+                    if (IsMonitorDisabled(liveMon))
+                    {
+                        UntrackWorkspaceWindow(hwnd);
+                    }
+                    else
+                    {
+                        _activeWorkspacePerMonitor.TryAdd(liveMon, 1);
+                        int curWs = _activeWorkspacePerMonitor[liveMon];
+                        _windowMap[hwnd] = (liveMon, curWs);
+                        _lastFocusedPerWorkspace[(liveMon, curWs)] = hwnd;
+                        if (NativeMethods.GetWindowRect(hwnd, out var liveRect) && liveRect.Width > 0 && liveRect.Height > 0)
+                            _lastKnownRects[hwnd] = liveRect;
+                    }
+
+                    SyncHiddenJournal();
+                    return (true, false);
+                }
+
+                // Background wake-up from a non-pinned hidden window: keep it hidden on its workspace
+                ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+                return (false, false);
+            }
+
+            // Pinned app rule matched
+            IntPtr targetMon = mapped.Monitor;
+            int targetWs = Math.Clamp(existingRule.Workspace, 1, WorkspaceCount);
+
+            if (!string.IsNullOrWhiteSpace(existingRule.MonitorDeviceName))
+            {
+                var ruleMon = _monitors.Monitors.FirstOrDefault(m =>
+                    m.DeviceName.Equals(existingRule.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)
+                    && !_disabledMonitors.Contains(m.DeviceName));
+                if (ruleMon is not null && ruleMon.Handle != targetMon)
+                {
+                    targetMon = ruleMon.Handle;
+                    RelocateWindowToMonitor(hwnd, ruleMon);
+                }
+            }
+
+            if (IsMonitorDisabled(targetMon))
+            {
+                _hiddenWindows.Remove(hwnd);
+                UntrackWorkspaceWindow(hwnd);
                 SyncHiddenJournal();
                 return (false, false);
             }
 
-            SyncMonitors();
-            int targetWs = Math.Clamp(mapped.Workspace, 1, WorkspaceCount);
-            IntPtr targetMon = mapped.Monitor;
-
-            // If this app also has a workspace rule with a specific monitor, ensure it stays on that monitor
-            string? proc = WindowTracker.GetProcessName(hwnd);
-            if (!string.IsNullOrEmpty(proc) && _workspaceAppRules.TryGetValue(proc, out var existingRule))
-            {
-                if (!string.IsNullOrWhiteSpace(existingRule.MonitorDeviceName))
-                {
-                    var ruleMon = _monitors.Monitors.FirstOrDefault(m =>
-                        m.DeviceName.Equals(existingRule.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)
-                        && !_disabledMonitors.Contains(m.DeviceName));
-                    if (ruleMon is not null && ruleMon.Handle != targetMon)
-                    {
-                        targetMon = ruleMon.Handle;
-                        RelocateWindowToMonitor(hwnd, ruleMon);
-                        _windowMap[hwnd] = (targetMon, targetWs);
-                    }
-                }
-            }
-
+            _windowMap[hwnd] = (targetMon, targetWs);
             _lastFocusedPerWorkspace[(targetMon, targetWs)] = hwnd;
 
             int activeWs = GetActiveWorkspace(targetMon);
             if (activeWs != targetWs)
             {
+                if (!existingRule.SwitchToWorkspace)
+                {
+                    // Silent rule: keep hidden on its assigned workspace without switching away
+                    CacheWindowIdentity(hwnd);
+                    _hiddenWindows.Add(hwnd);
+                    ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
+                    if (isForeground)
+                        RestoreFocusForWorkspace(targetMon, activeWs, excludeHwnd: hwnd);
+                    SyncHiddenJournal();
+                    return (true, false);
+                }
+
+                _hiddenWindows.Remove(hwnd);
                 SwitchWorkspaceOnMonitorInternal(targetMon, targetWs, forceNotify: false, excludeFromCaptureHwnd: hwnd);
+            }
+            else
+            {
+                _hiddenWindows.Remove(hwnd);
             }
 
             if (NativeMethods.IsIconic(hwnd))
@@ -2541,7 +2594,7 @@ public sealed class WorkspaceEngine
                     ShowWindowInternal(hwnd, NativeMethods.SW_HIDE);
 
                 SyncHiddenJournal();
-                RestoreFocusForWorkspace(targetMonState.Handle, currentWs);
+                RestoreFocusForWorkspace(targetMonState.Handle, currentWs, excludeHwnd: hwnd);
             }
         }
         else
