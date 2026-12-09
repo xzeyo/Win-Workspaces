@@ -316,15 +316,24 @@ public sealed class WorkspaceEngine
 
             if (!validMonitors.Contains(state.Monitor))
             {
-                int targetWs = Math.Clamp(state.Workspace, 1, WorkspaceCount);
-                _windowMap[hwnd] = (primary.Handle, targetWs);
-
                 MoveWindowIntoMonitorWorkArea(hwnd, primary);
 
-                if (IsMonitorDisabled(primary.Handle) || targetWs == primaryActiveWs || IsPinned(hwnd))
+                if (IsMonitorDisabled(primary.Handle))
                 {
                     if (_hiddenWindows.Remove(hwnd))
                         NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+                    UntrackWorkspaceWindow(hwnd);
+                }
+                else
+                {
+                    int targetWs = Math.Clamp(state.Workspace, 1, WorkspaceCount);
+                    _windowMap[hwnd] = (primary.Handle, targetWs);
+
+                    if (targetWs == primaryActiveWs || IsPinned(hwnd))
+                    {
+                        if (_hiddenWindows.Remove(hwnd))
+                            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNA);
+                    }
                 }
             }
         }
@@ -799,8 +808,7 @@ public sealed class WorkspaceEngine
 
         if (_disabledMonitors.Contains(targetMon.DeviceName))
         {
-            _windowMap.Remove(fg);
-            _hiddenWindows.Remove(fg);
+            UntrackWorkspaceWindow(fg);
         }
         else
         {
@@ -1201,6 +1209,19 @@ public sealed class WorkspaceEngine
         // Pass 2: Hide outgoing windows
         foreach (var hwnd in toHide)
         {
+            // Final safeguard: never hide a visible window that now lives on a disabled or different monitor
+            if (NativeMethods.IsWindowVisible(hwnd) && !NativeMethods.IsIconic(hwnd))
+            {
+                IntPtr liveMon = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+                if (IsMonitorDisabled(liveMon))
+                {
+                    UntrackWorkspaceWindow(hwnd);
+                    continue;
+                }
+                if (liveMon != IntPtr.Zero && liveMon != monitor)
+                    continue;
+            }
+
             if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
                 _lastKnownRects[hwnd] = rect;
 
@@ -1265,19 +1286,43 @@ public sealed class WorkspaceEngine
     {
         foreach (var (hwnd, mon) in _tracker.GetVisibleManageableWindows(_ignoredProcesses))
         {
-            if (hwnd == excludeHwnd || IsMonitorDisabled(mon))
+            if (hwnd == excludeHwnd)
                 continue;
 
             // Never clobber a hidden window or pull a scratchpad window into regular workspaces 1..N
             if (_hiddenWindows.Contains(hwnd) || _scratchpadWindows.ContainsKey(hwnd))
                 continue;
 
+            bool isMinimized = NativeMethods.IsIconic(hwnd);
+
+            // Release windows moved onto a monitor where Workspaces is disabled so switching
+            // workspaces on their previous monitor will never hide them.
+            if (IsMonitorDisabled(mon))
+            {
+                if (!isMinimized)
+                    UntrackWorkspaceWindow(hwnd);
+                continue;
+            }
+
+            // Avoid reassigning a minimized window based on off-screen minimized coordinates
+            if (isMinimized && _windowMap.ContainsKey(hwnd))
+                continue;
+
             _activeWorkspacePerMonitor.TryAdd(mon, 1);
             int currentWs = _activeWorkspacePerMonitor[mon];
             _windowMap[hwnd] = (mon, currentWs);
-            if (NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
+            if (!isMinimized && NativeMethods.GetWindowRect(hwnd, out var rect) && rect.Width > 0 && rect.Height > 0)
                 _lastKnownRects[hwnd] = rect;
         }
+    }
+
+    private void UntrackWorkspaceWindow(IntPtr hwnd)
+    {
+        _windowMap.Remove(hwnd);
+        _hiddenWindows.Remove(hwnd);
+        _lastKnownRects.Remove(hwnd);
+        foreach (var key in _lastFocusedPerWorkspace.Where(kv => kv.Value == hwnd).Select(kv => kv.Key).ToList())
+            _lastFocusedPerWorkspace.Remove(key);
     }
 
     private void PruneClosedWindows()
