@@ -3,7 +3,6 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using WpfPath = System.Windows.Shapes.Path;
 using Workspaces.Core;
@@ -11,13 +10,14 @@ using Workspaces.Core;
 namespace Workspaces.UI;
 
 /// <summary>
-/// Customizable, non-activating, click-through mini toast shown on a monitor when the Scratchpad
-/// cannot open (e.g. fullscreen app/game, excluded program, disabled monitor, or empty scratchpad).
+/// Flat modern, click-through, non-activating mini notification toast backed by real native
+/// DWM Acrylic / Mica / Solid blur (via WindowBackdropHelper), sharing the exact surface,
+/// border, corner, and palette language of Settings, Workspace Overview, and Hover Preview.
 /// </summary>
 public sealed class ScratchpadToastWindow : Window
 {
-    private readonly Border _outerBorder;
-    private readonly Border _accentBar;
+    private readonly Border _rootFrame;
+    private readonly Border _iconBadge;
     private readonly WpfPath _iconPath;
     private readonly TextBlock _titleText;
     private readonly TextBlock _detailText;
@@ -28,13 +28,11 @@ public sealed class ScratchpadToastWindow : Window
     private IntPtr _hwnd;
     private int _animGen;
     private bool _isShowing;
-    private bool _anchoredTop = true;
 
     public ScratchpadToastWindow()
     {
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        AllowsTransparency = false;
         Topmost = true;
         ShowInTaskbar = false;
         ShowActivated = false;
@@ -42,18 +40,20 @@ public sealed class ScratchpadToastWindow : Window
         MinWidth = 0;
         MinHeight = 0;
         SizeToContent = SizeToContent.WidthAndHeight;
+        WindowStartupLocation = WindowStartupLocation.Manual;
         FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
 
-        _accentBar = new Border
-        {
-            Width = 3,
-            CornerRadius = new CornerRadius(1.5),
-            Margin = new Thickness(0, 1, 9, 1),
-            VerticalAlignment = VerticalAlignment.Stretch
-        };
+        _iconPath = VectorIcons.Create(VectorIcons.Scratchpad, Brushes.White, size: 14, strokeThickness: 1.65);
 
-        _iconPath = VectorIcons.Create(VectorIcons.Scratchpad, Brushes.White, size: 14, strokeThickness: 1.7);
-        _iconPath.Margin = new Thickness(0, 0, 8, 0);
+        _iconBadge = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(UiTokens.RadiusControl),
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _iconPath
+        };
 
         _titleText = new TextBlock
         {
@@ -78,33 +78,24 @@ public sealed class ScratchpadToastWindow : Window
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
-        row.Children.Add(_accentBar);
-        row.Children.Add(_iconPath);
+        row.Children.Add(_iconBadge);
         row.Children.Add(_textStack);
 
         _slideTransform = new TranslateTransform(0, 0);
 
-        _outerBorder = new Border
+        _rootFrame = new Border
         {
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(11),
-            Padding = new Thickness(12, 8, 14, 8),
-            Margin = new Thickness(12),
+            Padding = new Thickness(11, 9, 14, 9),
+            Background = Brushes.Transparent,
             RenderTransform = _slideTransform,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 18,
-                ShadowDepth = 4,
-                Opacity = 0.42,
-                Color = Colors.Black
-            },
             Child = row
         };
 
-        Content = _outerBorder;
+        Content = _rootFrame;
 
         _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
-        _hideTimer.Tick += (_, _) => StartHideAnimation();
+        _hideTimer.Tick += (_, _) => HideToast();
 
         SourceInitialized += (_, _) => ApplyNativeStyles();
     }
@@ -125,86 +116,88 @@ public sealed class ScratchpadToastWindow : Window
         }
     }
 
+    public void HideToast()
+    {
+        _hideTimer.Stop();
+        _animGen++;
+        _isShowing = false;
+        _rootFrame.BeginAnimation(OpacityProperty, null);
+        _slideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+        if (IsVisible)
+            Hide();
+    }
+
     public void ShowToast(
         MonitorState monitor,
         string title,
         string detail,
         bool isWarning,
         ScratchpadConfig spCfg,
-        ThemePalette theme)
+        ThemePalette theme,
+        WindowBackdrop backdrop,
+        string? iconPathData = null)
     {
         _hideTimer.Stop();
         _animGen++;
 
         bool wasVisible = IsVisible && _isShowing;
-        _anchoredTop = spCfg.ToastPosition is ToastPosition.TopLeft or ToastPosition.TopCenter or ToastPosition.TopRight;
+        bool anchoredTop = spCfg.ToastPosition is ToastPosition.TopLeft or ToastPosition.TopCenter or ToastPosition.TopRight;
 
-        Color indicatorColor = isWarning
-            ? Color.FromRgb(245, 166, 62)
-            : theme.Accent;
+        // Derive every single color from the active ThemePalette (no hardcoded off-theme colors)
+        Color rawAccent = isWarning ? theme.PinnedBorder : theme.Accent;
+        Color indicatorColor = Color.FromRgb(rawAccent.R, rawAccent.G, rawAccent.B);
+        byte badgeAlpha = theme.IsLight ? (byte)30 : (byte)38;
 
-        int opacityPct = Math.Clamp(spCfg.ToastOpacity, 40, 100);
-        byte bgAlpha = (byte)Math.Clamp((int)Math.Round(opacityPct * 2.55), 102, 255);
-        if (theme.IsLight)
-            bgAlpha = (byte)Math.Min(252, bgAlpha + 18);
-
-        _outerBorder.Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.WindowBg, bgAlpha));
-        _outerBorder.BorderBrush = Surfaces.EdgeBrush(theme);
-
-        _accentBar.Background = ThemePalette.Brush(indicatorColor);
+        _iconPath.Data = Geometry.Parse(string.IsNullOrWhiteSpace(iconPathData) ? VectorIcons.Scratchpad : iconPathData);
         _iconPath.Stroke = ThemePalette.Brush(indicatorColor);
+        _iconBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(indicatorColor, badgeAlpha));
+
         _titleText.Foreground = ThemePalette.Brush(theme.TextPrimary);
         _detailText.Foreground = ThemePalette.Brush(theme.TextSecondary);
 
+        _rootFrame.BorderBrush = isWarning
+            ? ThemePalette.Brush(ThemePalette.WithAlpha(indicatorColor, theme.IsLight ? (byte)135 : (byte)115))
+            : ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, theme.IsLight ? (byte)115 : (byte)85));
+
         ApplySizeLayout(spCfg.ToastSize, title, detail);
+
+        int tintPercent = Math.Clamp(spCfg.ToastOpacity, 0, 100);
+        if (_hwnd != IntPtr.Zero)
+            WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, tintPercent, isAlwaysInactive: true);
 
         SizeToContent = SizeToContent.Manual;
         SizeToContent = SizeToContent.WidthAndHeight;
 
-        double startOffsetY = _anchoredTop ? -10 : 10;
+        _rootFrame.BeginAnimation(OpacityProperty, null);
+        _slideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+
+        if (!IsVisible)
+            Show();
+
+        if (_hwnd == IntPtr.Zero)
+            _hwnd = new WindowInteropHelper(this).Handle;
+
+        if (_hwnd != IntPtr.Zero)
+            WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, tintPercent, isAlwaysInactive: true);
+
+        UpdateLayout();
+        PositionOnMonitor(monitor, spCfg.ToastPosition);
+
+        _isShowing = true;
 
         if (!wasVisible)
         {
-            BeginAnimation(OpacityProperty, null);
-            _slideTransform.BeginAnimation(TranslateTransform.YProperty, null);
-
-            Opacity = 0.0;
-            _slideTransform.Y = startOffsetY;
-
-            if (!IsVisible)
-                Show();
-            UpdateLayout();
-            PositionOnMonitor(monitor, spCfg.ToastPosition);
-
-            _isShowing = true;
-            var inDur = TimeSpan.FromMilliseconds(125);
-            var inEase = new CubicEase { EasingMode = EasingMode.EaseOut };
-            BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, inDur) { EasingFunction = inEase });
-            _slideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startOffsetY, 0.0, inDur) { EasingFunction = inEase });
+            double startY = anchoredTop ? -5 : 5;
+            _slideTransform.Y = startY;
+            var dur = TimeSpan.FromMilliseconds(115);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            _rootFrame.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease });
+            _slideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startY, 0.0, dur) { EasingFunction = ease });
         }
         else
         {
-            double curOpacity = Opacity;
-            double curY = _slideTransform.Y;
-
-            BeginAnimation(OpacityProperty, null);
-            _slideTransform.BeginAnimation(TranslateTransform.YProperty, null);
-
-            UpdateLayout();
-            PositionOnMonitor(monitor, spCfg.ToastPosition);
-
-            if (curOpacity < 0.98 || Math.Abs(curY) > 0.5)
-            {
-                var recDur = TimeSpan.FromMilliseconds(85);
-                var recEase = new CubicEase { EasingMode = EasingMode.EaseOut };
-                BeginAnimation(OpacityProperty, new DoubleAnimation(curOpacity, 1.0, recDur) { EasingFunction = recEase });
-                _slideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(curY, 0.0, recDur) { EasingFunction = recEase });
-            }
-            else
-            {
-                Opacity = 1.0;
-                _slideTransform.Y = 0.0;
-            }
+            _rootFrame.Opacity = 1.0;
+            _slideTransform.Y = 0.0;
         }
 
         _hideTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(spCfg.ToastDurationMs, 600, 5000));
@@ -213,35 +206,37 @@ public sealed class ScratchpadToastWindow : Window
 
     private void ApplySizeLayout(ToastSize size, string title, string detail)
     {
+        bool hasDetail = !string.IsNullOrWhiteSpace(detail);
+
         switch (size)
         {
             case ToastSize.Compact:
-                _outerBorder.CornerRadius = new CornerRadius(9);
-                _outerBorder.Padding = new Thickness(10, 6, 12, 6);
-                _accentBar.Width = 2.5;
-                _accentBar.Margin = new Thickness(0, 1, 7, 1);
+                _rootFrame.Padding = new Thickness(9, 7, 12, 7);
+                _iconBadge.Width = 22;
+                _iconBadge.Height = 22;
+                _iconBadge.CornerRadius = new CornerRadius(6);
+                _iconBadge.Margin = new Thickness(0, 0, 8, 0);
                 _iconPath.Width = 12;
                 _iconPath.Height = 12;
-                _iconPath.Margin = new Thickness(0, 0, 7, 0);
                 _textStack.Orientation = Orientation.Horizontal;
                 _titleText.FontSize = 11.5;
-                _titleText.Text = string.IsNullOrWhiteSpace(detail) ? title : $"{title}  ·  ";
+                _titleText.Text = hasDetail ? $"{title}  ·  " : title;
                 _titleText.MaxWidth = 190;
                 _detailText.FontSize = 11;
                 _detailText.Text = detail;
                 _detailText.Margin = new Thickness(0);
                 _detailText.MaxWidth = 220;
-                _detailText.Visibility = string.IsNullOrWhiteSpace(detail) ? Visibility.Collapsed : Visibility.Visible;
+                _detailText.Visibility = hasDetail ? Visibility.Visible : Visibility.Collapsed;
                 break;
 
             case ToastSize.Large:
-                _outerBorder.CornerRadius = new CornerRadius(13);
-                _outerBorder.Padding = new Thickness(15, 11, 18, 11);
-                _accentBar.Width = 3.5;
-                _accentBar.Margin = new Thickness(0, 1, 11, 1);
+                _rootFrame.Padding = new Thickness(14, 11, 18, 11);
+                _iconBadge.Width = 32;
+                _iconBadge.Height = 32;
+                _iconBadge.CornerRadius = new CornerRadius(UiTokens.RadiusControl);
+                _iconBadge.Margin = new Thickness(0, 0, 12, 0);
                 _iconPath.Width = 16;
                 _iconPath.Height = 16;
-                _iconPath.Margin = new Thickness(0, 0, 10, 0);
                 _textStack.Orientation = Orientation.Vertical;
                 _titleText.FontSize = 13.5;
                 _titleText.Text = title;
@@ -250,17 +245,17 @@ public sealed class ScratchpadToastWindow : Window
                 _detailText.Text = detail;
                 _detailText.Margin = new Thickness(0, 2, 0, 0);
                 _detailText.MaxWidth = 320;
-                _detailText.Visibility = string.IsNullOrWhiteSpace(detail) ? Visibility.Collapsed : Visibility.Visible;
+                _detailText.Visibility = hasDetail ? Visibility.Visible : Visibility.Collapsed;
                 break;
 
             default: // Medium
-                _outerBorder.CornerRadius = new CornerRadius(11);
-                _outerBorder.Padding = new Thickness(12, 8, 15, 8);
-                _accentBar.Width = 3;
-                _accentBar.Margin = new Thickness(0, 1, 9, 1);
-                _iconPath.Width = 14;
-                _iconPath.Height = 14;
-                _iconPath.Margin = new Thickness(0, 0, 8, 0);
+                _rootFrame.Padding = new Thickness(11, 9, 15, 9);
+                _iconBadge.Width = 26;
+                _iconBadge.Height = 26;
+                _iconBadge.CornerRadius = new CornerRadius(UiTokens.RadiusControl);
+                _iconBadge.Margin = new Thickness(0, 0, 10, 0);
+                _iconPath.Width = 13.5;
+                _iconPath.Height = 13.5;
                 _textStack.Orientation = Orientation.Vertical;
                 _titleText.FontSize = 12;
                 _titleText.Text = title;
@@ -269,33 +264,9 @@ public sealed class ScratchpadToastWindow : Window
                 _detailText.Text = detail;
                 _detailText.Margin = new Thickness(0, 1.5, 0, 0);
                 _detailText.MaxWidth = 260;
-                _detailText.Visibility = string.IsNullOrWhiteSpace(detail) ? Visibility.Collapsed : Visibility.Visible;
+                _detailText.Visibility = hasDetail ? Visibility.Visible : Visibility.Collapsed;
                 break;
         }
-    }
-
-    private void StartHideAnimation()
-    {
-        _hideTimer.Stop();
-        int gen = _animGen;
-        double endOffsetY = _anchoredTop ? -8 : 8;
-
-        var dur = TimeSpan.FromMilliseconds(150);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var fade = new DoubleAnimation(Opacity, 0.0, dur) { EasingFunction = ease };
-        var slide = new DoubleAnimation(_slideTransform.Y, endOffsetY, dur) { EasingFunction = ease };
-
-        fade.Completed += (_, _) =>
-        {
-            if (gen != _animGen)
-                return;
-
-            _isShowing = false;
-            Hide();
-        };
-
-        BeginAnimation(OpacityProperty, fade);
-        _slideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
     }
 
     private void PositionOnMonitor(MonitorState monitor, ToastPosition position)
@@ -309,9 +280,9 @@ public sealed class ScratchpadToastWindow : Window
         {
             int w = rect.Width;
             int h = rect.Height;
-            int padX = (int)Math.Round(12 * scale);
-            int padTop = (int)Math.Round(16 * scale);
-            int padBottom = (int)Math.Round(18 * scale);
+            int padX = (int)Math.Round(16 * scale);
+            int padTop = (int)Math.Round(18 * scale);
+            int padBottom = (int)Math.Round(20 * scale);
 
             int x = position switch
             {
@@ -340,13 +311,13 @@ public sealed class ScratchpadToastWindow : Window
 
         Left = position switch
         {
-            ToastPosition.TopLeft or ToastPosition.BottomLeft => monLeft + 12,
-            ToastPosition.TopRight or ToastPosition.BottomRight => monRight - ActualWidth - 12,
+            ToastPosition.TopLeft or ToastPosition.BottomLeft => monLeft + 16,
+            ToastPosition.TopRight or ToastPosition.BottomRight => monRight - ActualWidth - 16,
             _ => monLeft + (monWidth - ActualWidth) / 2.0
         };
         Top = position is ToastPosition.TopLeft or ToastPosition.TopCenter or ToastPosition.TopRight
-            ? monTop + 16
-            : monBottom - ActualHeight - 18;
+            ? monTop + 18
+            : monBottom - ActualHeight - 20;
     }
 
     private void ApplyNativeStyles()

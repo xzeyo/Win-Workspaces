@@ -104,11 +104,12 @@ public partial class App : System.Windows.Application
 
         if (recoveredCount > 0)
         {
-            _trayIcon.ShowBalloonTip(
-                3500,
-                "Workspaces Crash Recovery",
-                $"Restored {recoveredCount} hidden {(recoveredCount == 1 ? "window" : "windows")} from a previous unexpected exit.",
-                Forms.ToolTipIcon.Info);
+            ShowScratchpadToast(
+                IntPtr.Zero,
+                "Crash Recovery",
+                $"Restored {recoveredCount} hidden {(recoveredCount == 1 ? "window" : "windows")} from previous exit",
+                isWarning: false,
+                iconPathData: VectorIcons.RotateCcw);
         }
 
         if (_config.Current.Updates.CheckOnStartup)
@@ -199,7 +200,7 @@ public partial class App : System.Windows.Application
         var active = _engine.GetActiveAppForWorkspaceBinding();
         if (active is null)
         {
-            _trayIcon.ShowBalloonTip(1800, "Workspaces", "Focus an app window first to pin it to a workspace.", Forms.ToolTipIcon.Info);
+            ShowScratchpadToast(IntPtr.Zero, "Pin App to Workspace", "Focus an app window first", isWarning: true, iconPathData: VectorIcons.Pin);
             return;
         }
 
@@ -221,11 +222,12 @@ public partial class App : System.Windows.Application
         string behavior = autoSwitch
             ? $"Opening it will automatically switch to Workspace {ws}."
             : $"Opening it will route silently to Workspace {ws}.";
-        _trayIcon.ShowBalloonTip(
-            2200,
-            "Workspaces",
-            $"Pinned {procName} to Workspace {ws}. {behavior}",
-            Forms.ToolTipIcon.Info);
+        ShowScratchpadToast(
+            IntPtr.Zero,
+            $"Pinned {procName} → Workspace {ws}",
+            autoSwitch ? "Auto-switches when opened" : "Routes silently when opened",
+            isWarning: false,
+            iconPathData: VectorIcons.Pin);
     }
 
     private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e) => OnDisplaySettingsChanged();
@@ -508,7 +510,7 @@ public partial class App : System.Windows.Application
     private void SaveSessionManual()
     {
         _session.Save(_engine.ExportSessionState());
-        _trayIcon.ShowBalloonTip(1500, "Workspaces", "Current workspace session saved.", Forms.ToolTipIcon.Info);
+        ShowScratchpadToast(IntPtr.Zero, "Session Saved", "Workspace and Scratchpad layout saved", isWarning: false, iconPathData: VectorIcons.Check);
     }
 
     private void OnScratchpadOverlaysChanged()
@@ -692,13 +694,16 @@ public partial class App : System.Windows.Application
         string detail,
         bool isWarning,
         ScratchpadConfig? overrideConfig = null,
-        ThemePalette? overrideTheme = null)
+        ThemePalette? overrideTheme = null,
+        WindowBackdrop? overrideBackdrop = null,
+        string? iconPathData = null)
     {
         var spCfg = overrideConfig ?? _config.Current.Scratchpad;
         if (!spCfg.ShowToast && overrideConfig is null)
             return;
 
         var theme = overrideTheme ?? CurrentTheme;
+        var backdrop = overrideBackdrop ?? _config.Current.Backdrop;
         var targets = _engine.GetToastTargetMonitors(targetMonitorHandle, spCfg.Mode);
 
         foreach (var mon in targets)
@@ -709,7 +714,7 @@ public partial class App : System.Windows.Application
                 _scratchpadToastsByMonitor[mon.Handle] = toast;
             }
 
-            toast.ShowToast(mon, title, detail, isWarning, spCfg, theme);
+            toast.ShowToast(mon, title, detail, isWarning, spCfg, theme, backdrop, iconPathData);
         }
     }
 
@@ -766,10 +771,24 @@ public partial class App : System.Windows.Application
         ScheduleSessionSave();
 
         string title = string.IsNullOrWhiteSpace(result.Value.Title) ? "Window" : result.Value.Title;
-        string msg = result.Value.AddedToScratchpad
-            ? $"Sent '{title}' to Scratchpad ({result.Value.Count} stored). Press {_config.Current.Keybinds.ToggleScratchpad} to summon."
-            : $"Removed '{title}' from Scratchpad.";
-        _trayIcon.ShowBalloonTip(1800, "Workspaces Scratchpad", msg, Forms.ToolTipIcon.Info);
+        if (result.Value.AddedToScratchpad)
+        {
+            ShowScratchpadToast(
+                IntPtr.Zero,
+                $"Sent to Scratchpad ({result.Value.Count})",
+                $"{title} · {_config.Current.Keybinds.ToggleScratchpad} to toggle",
+                isWarning: false,
+                iconPathData: VectorIcons.Scratchpad);
+        }
+        else
+        {
+            ShowScratchpadToast(
+                IntPtr.Zero,
+                "Removed from Scratchpad",
+                title,
+                isWarning: false,
+                iconPathData: VectorIcons.Scratchpad);
+        }
     }
 
     private void TogglePin()
@@ -777,9 +796,9 @@ public partial class App : System.Windows.Application
         var result = _engine.TogglePinActiveWindow();
         if (result is null) return;
 
-        string status = result.Value.IsPinned ? "Pinned across all workspaces" : "Unpinned";
-        string title = string.IsNullOrWhiteSpace(result.Value.Title) ? "Window" : result.Value.Title;
-        _trayIcon.ShowBalloonTip(1500, "Workspaces", $"{title}: {status}", Forms.ToolTipIcon.Info);
+        string header = result.Value.IsPinned ? "Window Pinned" : "Window Unpinned";
+        string title = string.IsNullOrWhiteSpace(result.Value.Title) ? "Active window" : result.Value.Title;
+        ShowScratchpadToast(IntPtr.Zero, header, title, isWarning: false, iconPathData: VectorIcons.Pin);
     }
 
     private void ToggleOverview()
@@ -859,7 +878,7 @@ public partial class App : System.Windows.Application
                 PrepareForUpdateExit,
                 initialTab,
                 _availableUpdate,
-                (draftSpCfg, previewTheme) =>
+                (draftSpCfg, previewTheme, previewBackdrop) =>
                 {
                     IntPtr targetMon = _monitors.GetActiveMonitor(_config.Current.TargetMode);
                     string scopeNote = draftSpCfg.Mode == ScratchpadMode.Global ? "Global" : "Independent";
@@ -869,7 +888,9 @@ public partial class App : System.Windows.Application
                         $"Fullscreen app active · {scopeNote} preview",
                         isWarning: true,
                         overrideConfig: draftSpCfg,
-                        overrideTheme: previewTheme);
+                        overrideTheme: previewTheme,
+                        overrideBackdrop: previewBackdrop,
+                        iconPathData: VectorIcons.Scratchpad);
                 });
             _settingsWindow.WindowFocusChanged += OnSettingsWindowFocusChanged;
             _settingsWindow.Closed += (_, _) =>
@@ -898,7 +919,12 @@ public partial class App : System.Windows.Application
         _config.Save(_config.Current, notify: false);
         _engine.SetMode(nextMode);
         UpdateTrayAppearance();
-        _trayIcon.ShowBalloonTip(1500, "Workspaces", $"Mode: {nextMode}", Forms.ToolTipIcon.Info);
+        ShowScratchpadToast(
+            IntPtr.Zero,
+            $"Workspace Mode: {nextMode}",
+            nextMode == WorkspaceMode.Global ? "All monitors switch together" : "Monitors switch independently",
+            isWarning: false,
+            iconPathData: VectorIcons.Sliders);
     }
 
     private Icon LoadAppIcon()

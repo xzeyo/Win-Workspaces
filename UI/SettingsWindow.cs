@@ -67,7 +67,7 @@ public sealed class SettingsWindow : Window
     public event Action? WindowFocusChanged;
     public IntPtr NativeHandle => new WindowInteropHelper(this).Handle;
     private readonly Action? _onPrepareExitForUpdate;
-    private readonly Action<ScratchpadConfig, ThemePalette>? _onPreviewScratchpadToast;
+    private readonly Action<ScratchpadConfig, ThemePalette, WindowBackdrop>? _onPreviewScratchpadToast;
     private readonly CancellationTokenSource _updateCts = new();
     private UpdateInfo? _latestUpdateInfo;
     private bool _isUpdateBusy;
@@ -278,7 +278,7 @@ public sealed class SettingsWindow : Window
         Action? onPrepareExitForUpdate = null,
         string initialTab = "General",
         UpdateInfo? preloadedUpdate = null,
-        Action<ScratchpadConfig, ThemePalette>? onPreviewScratchpadToast = null)
+        Action<ScratchpadConfig, ThemePalette, WindowBackdrop>? onPreviewScratchpadToast = null)
     {
         _configManager = configManager;
         _monitors = monitors;
@@ -539,7 +539,7 @@ public sealed class SettingsWindow : Window
             _scratchpadToastOpacityBadgeText.Text = $"{(int)Math.Round(e.NewValue)} %";
         _previewToastBtn = CreateRoundedButton("Preview Toast", VectorIcons.Scratchpad);
         _previewToastBtn.Padding = new Thickness(12, 6, 12, 6);
-        _previewToastBtn.Click += (_, _) => _onPreviewScratchpadToast?.Invoke(BuildCurrentScratchpadDraftConfig(), _theme);
+        _previewToastBtn.Click += (_, _) => _onPreviewScratchpadToast?.Invoke(BuildCurrentScratchpadDraftConfig(), _theme, _selectedBackdrop);
         _secondaryButtons.Add(_previewToastBtn);
         _scratchpadSuppressedProcs = cfg.Scratchpad.SuppressedProcesses
             .Where(s => !string.IsNullOrWhiteSpace(s))
@@ -1714,7 +1714,7 @@ public sealed class SettingsWindow : Window
             v => _scratchpadToastOpacitySlider.Value = v));
         scratchpadPage.Children.Add(CreateSettingCard(
             "Mini Toast Opacity",
-            "Background translucency of the mini toast.",
+            "Backdrop tint strength of the mini toast (matches your active Theme and Window Backdrop).",
             toastOpStack));
 
         scratchpadPage.Children.Add(CreateSettingCard(
