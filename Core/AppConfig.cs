@@ -9,7 +9,6 @@ public sealed class AppConfig
     public AppTheme Theme { get; set; } = AppTheme.Midnight;
     public WindowBackdrop Backdrop { get; set; } = WindowBackdrop.Acrylic;
     public int PanelOpacity { get; set; } = 70;
-    public int ScrimOpacity { get; set; } = 60;
     public int WindowOpacity { get; set; } = 40; // backdrop tint strength (0 = pure blur, 100 = dense tint)
     public CustomThemeConfig CustomTheme { get; set; } = new();
     public bool ShowOsd { get; set; } = true;
@@ -39,7 +38,6 @@ public sealed class AppConfig
         Theme = Theme,
         Backdrop = Backdrop,
         PanelOpacity = PanelOpacity,
-        ScrimOpacity = ScrimOpacity,
         WindowOpacity = WindowOpacity,
         CustomTheme = new CustomThemeConfig
         {
@@ -125,7 +123,6 @@ public sealed class AppConfig
         WorkspaceCount = Math.Clamp(WorkspaceCount, 2, 9);
         AnimationDurationMs = Math.Clamp(AnimationDurationMs, 60, 600);
         PanelOpacity = Math.Clamp(PanelOpacity, 30, 100);
-        ScrimOpacity = Math.Clamp(ScrimOpacity, 10, 100);
         WindowOpacity = Math.Clamp(WindowOpacity, 0, 100);
         CustomTheme ??= new CustomThemeConfig();
         DisabledMonitors ??= [];

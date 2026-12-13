@@ -153,9 +153,6 @@ public sealed class SettingsWindow : Window
     private readonly Slider _panelOpacitySlider;
     private readonly TextBlock _panelOpacityBadgeText;
     private readonly Border _panelOpacityBadge;
-    private readonly Slider _scrimOpacitySlider;
-    private readonly TextBlock _scrimOpacityBadgeText;
-    private readonly Border _scrimOpacityBadge;
     private readonly Slider _windowOpacitySlider;
     private readonly TextBlock _windowOpacityBadgeText;
     private readonly Border _windowOpacityBadge;
@@ -169,6 +166,8 @@ public sealed class SettingsWindow : Window
 
     private readonly Dictionary<string, ToggleButton> _monitorToggles = [];
     private readonly Dictionary<string, ToggleButton> _monitorScratchpadToggles = [];
+    private readonly HashSet<string> _disconnectedDisabledMonitors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _disconnectedDisabledScratchpadMonitors = new(StringComparer.OrdinalIgnoreCase);
 
     // Scratchpad tab controls
     private readonly ToggleButton _scratchpadEnabledToggle;
@@ -327,7 +326,7 @@ public sealed class SettingsWindow : Window
 
         // Controls
         _wrapAroundToggle = CreateToggleSwitch(cfg.WrapAround);
-        _startupToggle = CreateToggleSwitch(StartupManager.IsEnabled() || cfg.StartWithWindows);
+        _startupToggle = CreateToggleSwitch(StartupManager.IsEnabled());
         _saveSessionToggle = CreateToggleSwitch(cfg.SaveAndRestoreSession);
 
         _animDurationSlider = new Slider
@@ -391,39 +390,6 @@ public sealed class SettingsWindow : Window
             Surfaces.NotifyChanged();
         };
 
-        _scrimOpacitySlider = new Slider
-        {
-            Minimum = 10,
-            Maximum = 100,
-            Value = cfg.ScrimOpacity,
-            TickFrequency = 5,
-            IsSnapToTickEnabled = true,
-            Width = 220
-        };
-        _scrimOpacityBadgeText = new TextBlock
-        {
-            Text = $"{cfg.ScrimOpacity} %",
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        _scrimOpacityBadge = new Border
-        {
-            MinWidth = 58,
-            Padding = new Thickness(8, 4, 8, 4),
-            CornerRadius = new CornerRadius(6),
-            Margin = new Thickness(12, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = _scrimOpacityBadgeText
-        };
-        _scrimOpacitySlider.ValueChanged += (_, e) =>
-        {
-            int pct = (int)Math.Round(e.NewValue);
-            _scrimOpacityBadgeText.Text = $"{pct} %";
-            Surfaces.ScrimAlpha = (int)Math.Round(pct * 2.55);
-            Surfaces.NotifyChanged();
-        };
-
         _windowOpacity = cfg.WindowOpacity;
         _windowOpacitySlider = new Slider
         {
@@ -464,8 +430,24 @@ public sealed class SettingsWindow : Window
         _autoHideBarToggle = CreateToggleSwitch(cfg.AutoHidePersistentBar);
         _barHoverPreviewToggle = CreateToggleSwitch(cfg.ShowBarHoverPreview);
 
+        var connectedDevices = _monitors.Monitors
+            .Select(m => m.DeviceName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var disabledSet = new HashSet<string>(cfg.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
         var disabledSpSet = new HashSet<string>(cfg.Scratchpad.DisabledMonitors, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dev in disabledSet)
+        {
+            if (!string.IsNullOrWhiteSpace(dev) && !connectedDevices.Contains(dev))
+                _disconnectedDisabledMonitors.Add(dev);
+        }
+        foreach (var dev in disabledSpSet)
+        {
+            if (!string.IsNullOrWhiteSpace(dev) && !connectedDevices.Contains(dev))
+                _disconnectedDisabledScratchpadMonitors.Add(dev);
+        }
+
         foreach (var m in _monitors.Monitors)
         {
             string dev = m.DeviceName;
@@ -482,6 +464,16 @@ public sealed class SettingsWindow : Window
         _scratchpadEnabledToggle = CreateToggleSwitch(cfg.Scratchpad.Enabled);
         _scratchpadBlockBgToggle = CreateToggleSwitch(cfg.Scratchpad.BlockBackgroundInteraction);
         _scratchpadHideFullscreenToggle = CreateToggleSwitch(cfg.Scratchpad.HideOnFullscreenApps);
+        _scratchpadHideFullscreenToggle.Checked += (_, _) =>
+        {
+            if (!_suppressRulesAutoSave && IsLoaded)
+                AutoSaveScratchpadSuppression("Hide Scratchpad on fullscreen apps enabled (auto-saved).");
+        };
+        _scratchpadHideFullscreenToggle.Unchecked += (_, _) =>
+        {
+            if (!_suppressRulesAutoSave && IsLoaded)
+                AutoSaveScratchpadSuppression("Hide Scratchpad on fullscreen apps disabled (auto-saved).");
+        };
         _scratchpadShowToastToggle = CreateToggleSwitch(cfg.Scratchpad.ShowToast);
         _scratchpadToastDurationSlider = new Slider
         {
@@ -926,9 +918,11 @@ public sealed class SettingsWindow : Window
             _rulesAutoSaveTimer.Stop();
             _updateCts.Cancel();
             _updateCts.Dispose();
-            // Revert any un-saved drag previews back to the stored config.
-            Surfaces.PanelAlpha = (int)Math.Round(Math.Clamp(_configManager.Current.PanelOpacity, 0, 100) * 2.55);
-            Surfaces.ScrimAlpha = (int)Math.Round(Math.Clamp(_configManager.Current.ScrimOpacity, 0, 100) * 2.55);
+            // Revert any un-saved theme, custom color, or opacity previews back to the stored config.
+            var saved = _configManager.Current;
+            ThemeManager.SetCustomColors(saved.CustomTheme.Base, saved.CustomTheme.Canvas, saved.CustomTheme.Text, saved.CustomTheme.Accent);
+            ThemeManager.ApplyToApplicationResources(saved.Theme);
+            Surfaces.PanelAlpha = (int)Math.Round(Math.Clamp(saved.PanelOpacity, 0, 100) * 2.55);
             Surfaces.NotifyChanged();
         };
 
@@ -1645,7 +1639,7 @@ public sealed class SettingsWindow : Window
 
         scratchpadPage.Children.Add(CreateSettingCard(
             "Hide on Fullscreen Apps & Games",
-            "Prevent the scratchpad from appearing (and auto-hide it) whenever a fullscreen game or video is active.",
+            "Prevent the scratchpad from appearing (and auto-hide it) whenever a fullscreen game or video is active. Auto-saves immediately.",
             _scratchpadHideFullscreenToggle));
 
         scratchpadPage.Children.Add(BuildScratchpadSuppressedAppsCard());
@@ -2209,6 +2203,7 @@ public sealed class SettingsWindow : Window
                 _ruleSwitchToggle.IsChecked = _defaultRuleSwitchToWorkspace;
             _pinnedProcsBox.Text = string.Join(", ", cfg.Rules.PinnedProcesses);
             _ignoredProcsBox.Text = string.Join(", ", cfg.Rules.IgnoredProcesses);
+            _startupToggle.IsChecked = StartupManager.IsEnabled();
             _scratchpadHideFullscreenToggle.IsChecked = cfg.Scratchpad.HideOnFullscreenApps;
             _scratchpadSuppressedProcs.Clear();
             _scratchpadSuppressedProcs.AddRange(cfg.Scratchpad.SuppressedProcesses);
@@ -3092,8 +3087,8 @@ public sealed class SettingsWindow : Window
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < 4; i++)
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var panelLbl = new TextBlock
         {
@@ -3113,49 +3108,22 @@ public sealed class SettingsWindow : Window
             new[] { ("Subtle", 45), ("Balanced", 70), ("Bold", 90), ("Solid", 100) },
             v => _panelOpacitySlider.Value = v);
 
-        var scrimLbl = new TextBlock
-        {
-            Text = "Overview Dim",
-            FontSize = 12.5,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 18, 20, 0)
-        };
-        _secondaryLabels.Add(scrimLbl);
-
-        var scrimRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        scrimRow.Children.Add(_scrimOpacitySlider);
-        scrimRow.Children.Add(_scrimOpacityBadge);
-
-        var scrimPresets = CreateSurfacePresetRow(
-            new[] { ("Light", 30), ("Balanced", 60), ("Dark", 85) },
-            v => _scrimOpacitySlider.Value = v);
-
         Grid.SetRow(panelLbl, 0);
         Grid.SetColumn(panelLbl, 0);
         Grid.SetRow(panelRow, 0);
         Grid.SetColumn(panelRow, 1);
         Grid.SetRow(panelPresets, 1);
         Grid.SetColumn(panelPresets, 1);
-        Grid.SetRow(scrimLbl, 2);
-        Grid.SetColumn(scrimLbl, 0);
-        Grid.SetRow(scrimRow, 2);
-        Grid.SetColumn(scrimRow, 1);
-        Grid.SetRow(scrimPresets, 3);
-        Grid.SetColumn(scrimPresets, 1);
 
         grid.Children.Add(panelLbl);
         grid.Children.Add(panelRow);
         grid.Children.Add(panelPresets);
-        grid.Children.Add(scrimLbl);
-        grid.Children.Add(scrimRow);
-        grid.Children.Add(scrimPresets);
 
         var head = new StackPanel();
         var title = new TextBlock { Text = "Overlay Surfaces", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
         var desc = new TextBlock
         {
-            Text = "How see-through the switch indicator, workspace bar, and overview are — lower shows more of your desktop. The bar previews live; OSD and overview pick it up on next show.",
+            Text = "How see-through the switch indicator (OSD) and floating workspace bar are — lower shows more of your desktop. The bar previews live; OSD picks it up on next show.",
             FontSize = 11.5,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 10)
@@ -3280,7 +3248,12 @@ public sealed class SettingsWindow : Window
         ToastSize = _selectedToastSize,
         ToastDurationMs = (int)Math.Round(_scratchpadToastDurationSlider.Value),
         ToastOpacity = (int)Math.Round(_scratchpadToastOpacitySlider.Value),
-        DisabledMonitors = _monitorScratchpadToggles.Where(kv => kv.Value.IsChecked != true).Select(kv => kv.Key).ToList()
+        DisabledMonitors = _monitorScratchpadToggles
+            .Where(kv => kv.Value.IsChecked != true)
+            .Select(kv => kv.Key)
+            .Concat(_disconnectedDisabledScratchpadMonitors)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList()
     };
 
 
@@ -3538,8 +3511,6 @@ public sealed class SettingsWindow : Window
         _animDurationBadgeText.Foreground = accentBrush;
         _panelOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
         _panelOpacityBadgeText.Foreground = accentBrush;
-        _scrimOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
-        _scrimOpacityBadgeText.Foreground = accentBrush;
         _windowOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
         _windowOpacityBadgeText.Foreground = accentBrush;
         _scratchpadWindowOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
@@ -3788,11 +3759,15 @@ public sealed class SettingsWindow : Window
         var disabledMonitors = _monitorToggles
             .Where(kv => kv.Value.IsChecked != true)
             .Select(kv => kv.Key)
+            .Concat(_disconnectedDisabledMonitors)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var disabledScratchpadMonitors = _monitorScratchpadToggles
             .Where(kv => kv.Value.IsChecked != true)
             .Select(kv => kv.Key)
+            .Concat(_disconnectedDisabledScratchpadMonitors)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var updated = new AppConfig
@@ -3812,7 +3787,6 @@ public sealed class SettingsWindow : Window
                 Accent = ToHex(_customAccent)
             },
             PanelOpacity = (int)Math.Round(_panelOpacitySlider.Value),
-            ScrimOpacity = (int)Math.Round(_scrimOpacitySlider.Value),
             ShowOsd = _showOsdToggle.IsChecked ?? true,
             OsdPosition = _selectedOsdPos,
             OsdOrientation = _selectedOsdOrient,
@@ -3885,8 +3859,6 @@ public sealed class SettingsWindow : Window
             }
         };
 
-        StartupManager.SetEnabled(updated.StartWithWindows);
-
         var warnings = _onSaveAndApply(updated);
 
         _theme = ThemeManager.GetPalette(_selectedTheme);
@@ -3922,7 +3894,6 @@ public sealed class SettingsWindow : Window
         _customAccent = ParseHexColor(def.CustomTheme.Accent, Color.FromRgb(79, 140, 255));
         ThemeManager.SetCustomColors(def.CustomTheme.Base, def.CustomTheme.Canvas, def.CustomTheme.Text, def.CustomTheme.Accent);
         _panelOpacitySlider.Value = def.PanelOpacity;
-        _scrimOpacitySlider.Value = def.ScrimOpacity;
         _showOsdToggle.IsChecked = def.ShowOsd;
         _selectedOsdPos = def.OsdPosition;
         _selectedOsdOrient = def.OsdOrientation;
@@ -3934,6 +3905,8 @@ public sealed class SettingsWindow : Window
         _animDurationSlider.Value = def.AnimationDurationMs;
         _startupToggle.IsChecked = def.StartWithWindows;
         _saveSessionToggle.IsChecked = def.SaveAndRestoreSession;
+        _disconnectedDisabledMonitors.Clear();
+        _disconnectedDisabledScratchpadMonitors.Clear();
         foreach (var toggle in _monitorToggles.Values)
             toggle.IsChecked = true;
         foreach (var toggle in _monitorScratchpadToggles.Values)
@@ -3946,7 +3919,9 @@ public sealed class SettingsWindow : Window
         _scratchpadDimOthersToggle.IsChecked = def.Scratchpad.DimOtherMonitors;
         _scratchpadOthersDimSlider.Value = def.Scratchpad.OtherMonitorsDimOpacity;
         _scratchpadBlockBgToggle.IsChecked = def.Scratchpad.BlockBackgroundInteraction;
-        _scratchpadHideFullscreenToggle.IsChecked = def.Scratchpad.HideOnFullscreenApps;
+        _suppressRulesAutoSave = true;
+        try { _scratchpadHideFullscreenToggle.IsChecked = def.Scratchpad.HideOnFullscreenApps; }
+        finally { _suppressRulesAutoSave = false; }
         _scratchpadShowToastToggle.IsChecked = def.Scratchpad.ShowToast;
         _selectedToastPos = def.Scratchpad.ToastPosition;
         _selectedToastSize = def.Scratchpad.ToastSize;

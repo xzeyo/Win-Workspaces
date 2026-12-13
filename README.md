@@ -119,7 +119,6 @@ All user files are stored under `%AppData%\Workspaces\`:
   "Theme": "Midnight",
   "Backdrop": "Acrylic",
   "PanelOpacity": 70,
-  "ScrimOpacity": 60,
   "WindowOpacity": 40,
   "CustomTheme": {
     "Base": "#10141C",

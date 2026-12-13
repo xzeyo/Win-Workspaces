@@ -269,8 +269,9 @@ public partial class App : System.Windows.Application
         ThemeManager.SetCustomColors(cfg.CustomTheme.Base, cfg.CustomTheme.Canvas, cfg.CustomTheme.Text, cfg.CustomTheme.Accent);
         ThemeManager.ApplyToApplicationResources(cfg.Theme);
         Surfaces.PanelAlpha = (int)Math.Round(Math.Clamp(cfg.PanelOpacity, 0, 100) * 2.55);
-        Surfaces.ScrimAlpha = (int)Math.Round(Math.Clamp(cfg.ScrimOpacity, 0, 100) * 2.55);
         Surfaces.NotifyChanged();
+        if (StartupManager.IsEnabled() != cfg.StartWithWindows)
+            StartupManager.SetEnabled(cfg.StartWithWindows);
         _engine.ApplyConfig(cfg);
         UpdateTrayAppearance();
         SyncPersistentBars();

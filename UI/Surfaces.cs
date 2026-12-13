@@ -23,9 +23,6 @@ public static class Surfaces
     /// <summary>Live panel opacity (OSD + bar), 0-255. Driven by AppConfig.PanelOpacity.</summary>
     public static int PanelAlpha { get; set; } = 178;
 
-    /// <summary>Live overview dim level, 0-255. Driven by AppConfig.ScrimOpacity.</summary>
-    public static int ScrimAlpha { get; set; } = 153;
-
     /// <summary>Raised when opacity values change so visible surfaces can repaint live.</summary>
     public static event Action? Changed;
 
@@ -42,11 +39,6 @@ public static class Surfaces
             ThemePalette.WithAlpha(theme.WindowBg, (byte)baseAlpha),
             ThemePalette.WithAlpha(theme.WindowBg, (byte)Math.Min(250, baseAlpha + 24)));
     }
-
-    /// <summary>Uniform translucent dim layer — desktop stays visible, just darker.</summary>
-    public static Brush ScrimBrush(ThemePalette theme) =>
-        ThemePalette.Brush(ThemePalette.WithAlpha(theme.CanvasBg,
-            (byte)(theme.IsLight ? Math.Min(250, ScrimAlpha + 20) : ScrimAlpha)));
 
     /// <summary>Thin light-catching edge: bright top-left fading to a faint bottom-right.</summary>
     public static Brush EdgeBrush(ThemePalette theme, bool strong = true)
