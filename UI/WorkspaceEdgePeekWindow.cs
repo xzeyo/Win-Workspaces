@@ -67,8 +67,8 @@ public sealed class WorkspaceEdgePeekWindow : Window
         {
             CornerRadius = new CornerRadius(UiTokens.RadiusFloat),
             BorderThickness = new Thickness(1.25),
-            Padding = new Thickness(12, 10, 12, 11),
-            Margin = new Thickness(4),
+            Padding = new Thickness(0, 9, 0, 0),
+            Margin = new Thickness(0),
             RenderTransform = _slideTransform,
             Child = _contentStack
         };
@@ -90,7 +90,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
             TriggerShift(IntPtr.Zero);
         };
 
-        Content = _rootFrame;
+        Content = new Grid { ClipToBounds = true, Children = { _rootFrame } };
         SourceInitialized += (_, _) => ApplyNativeStyles();
     }
 
@@ -287,9 +287,18 @@ public sealed class WorkspaceEdgePeekWindow : Window
         double workH = Math.Max(1, data.Monitor.WorkArea.Height / scale);
         double aspect = workW / workH;
 
+        // Flush against the docked monitor edge (flat edge on monitor side, rounded on inner side)
+        double r = UiTokens.RadiusFloat;
+        _rootFrame.CornerRadius = side == EdgePeekSide.Left
+            ? new CornerRadius(0, r, r, 0)
+            : new CornerRadius(r, 0, 0, r);
+        _rootFrame.BorderThickness = side == EdgePeekSide.Left
+            ? new Thickness(0, 1.25, 1.25, 1.25)
+            : new Thickness(1.25, 1.25, 0, 1.25);
+
         double targetPct = Math.Clamp(peekCfg.PeekWidthPercent, 25, 60) / 100.0;
-        double maxCanvasW = Math.Max(260, workW * targetPct - 26);
-        double maxCanvasH = Math.Max(220, workH * 0.76 - 84);
+        double maxCanvasW = Math.Max(260, workW * targetPct);
+        double maxCanvasH = Math.Max(220, workH * 0.76 - 56);
 
         double canvasW = maxCanvasW;
         double canvasH = canvasW / aspect;
@@ -309,7 +318,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         var hairlineBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.TextPrimary, theme.IsLight ? (byte)26 : (byte)24));
 
         // --- Header ---
-        var header = new DockPanel { Margin = new Thickness(1, 0, 1, 9), Width = canvasW };
+        var header = new DockPanel { Margin = new Thickness(10, 0, 10, 8), Width = Math.Max(120, canvasW - 20) };
 
         var leftHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         string arrowPrefix = side == EdgePeekSide.Left ? "← " : "";
@@ -408,13 +417,16 @@ public sealed class WorkspaceEdgePeekWindow : Window
             viewportChild = BuildPrivacyLayoutViewport(canvasW, canvasH, data, theme, isFallbackFromSnapshot);
         }
 
+        double innerBottomRadius = Math.Max(0, r - 1.25);
         _contentStack.Children.Add(new Border
         {
             Width = canvasW,
             Height = canvasH,
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = side == EdgePeekSide.Left
+                ? new CornerRadius(0, 0, innerBottomRadius, 0)
+                : new CornerRadius(0, 0, 0, innerBottomRadius),
             BorderBrush = hairlineBrush,
-            BorderThickness = new Thickness(1),
+            BorderThickness = new Thickness(0, 1, 0, 0),
             ClipToBounds = true,
             Child = viewportChild
         });
@@ -713,7 +725,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
             double relW = win.Bounds.Width / workW;
             double relH = win.Bounds.Height / workH;
 
-            double pad = 5;
+            double pad = 3;
             double x = Math.Clamp(relX * canvasW, pad, Math.Max(pad, canvasW - 44));
             double y = Math.Clamp(relY * canvasH, pad, Math.Max(pad, canvasH - 36));
             double w = Math.Clamp(relW * canvasW, 42, Math.Max(42, canvasW - x - pad));
@@ -907,12 +919,11 @@ public sealed class WorkspaceEdgePeekWindow : Window
         {
             int w = rect.Width;
             int h = rect.Height;
-            int marginX = (int)Math.Round(4 * scale);
             int marginY = (int)Math.Round(10 * scale);
 
             int x = side == EdgePeekSide.Left
-                ? monitor.WorkArea.Left + marginX
-                : monitor.WorkArea.Right - w - marginX;
+                ? monitor.WorkArea.Left
+                : monitor.WorkArea.Right - w;
 
             // Use nullable cursorScreenY (NOT > 0) because portrait/offset monitors routinely have negative Y coordinates!
             int desiredY = cursorScreenY.HasValue
@@ -943,7 +954,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
             ? (cursorScreenY.Value / scale) - (winH / 2.0)
             : monTop + (monHeight - winH) / 2.0;
 
-        Left = side == EdgePeekSide.Left ? monLeft + 4 : monRight - winW - 4;
+        Left = side == EdgePeekSide.Left ? monLeft : monRight - winW;
         Top = Math.Clamp(desiredTop, monTop + 10, Math.Max(monTop + 10, monBottom - winH - 10));
     }
 
