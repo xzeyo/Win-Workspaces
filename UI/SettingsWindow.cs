@@ -27,6 +27,7 @@ public sealed class SettingsWindow : Window
         new("Animations", VectorIcons.Sparkles, "Animations", "Visual workspace switch transitions and timing"),
         new("OsdBar", VectorIcons.Dock, "OSD & Bar", "Interactive switch indicator positioning and floating monitor bar"),
         new("Scratchpad", VectorIcons.Scratchpad, "Scratchpad", "Floating mini virtual desktop for quick-access apps over any workspace"),
+        new("EdgePeek", VectorIcons.EdgePeek, "Edge Peek", "Hover monitor side edges to preview and click-switch adjacent workspaces"),
         new("Monitors", VectorIcons.Monitors, "Monitors", "Visual display topology and per-monitor workspace controls"),
         new("Keybinds", VectorIcons.Keyboard, "Keybinds", "Global keyboard shortcuts for switching, moving, and swapping"),
         new("Rules", VectorIcons.Pin, "App Rules", "Always-pinned and ignored applications"),
@@ -68,6 +69,7 @@ public sealed class SettingsWindow : Window
     public IntPtr NativeHandle => new WindowInteropHelper(this).Handle;
     private readonly Action? _onPrepareExitForUpdate;
     private readonly Action<ScratchpadConfig, ThemePalette, WindowBackdrop>? _onPreviewScratchpadToast;
+    private readonly Action<EdgePeekConfig, ThemePalette, WindowBackdrop, int>? _onPreviewEdgePeek;
     private readonly CancellationTokenSource _updateCts = new();
     private UpdateInfo? _latestUpdateInfo;
     private bool _isUpdateBusy;
@@ -85,6 +87,7 @@ public sealed class SettingsWindow : Window
     private ScratchpadMode _selectedScratchpadMode;
     private ToastPosition _selectedToastPos;
     private ToastSize _selectedToastSize;
+    private EdgePeekPreviewMode _selectedEdgePeekMode;
 
     private ThemePalette _theme;
     private bool _backdropActive;
@@ -133,6 +136,7 @@ public sealed class SettingsWindow : Window
     private readonly Dictionary<ScratchpadMode, (Border Pill, TextBlock Label)> _scratchpadModePills = [];
     private readonly Dictionary<ToastPosition, (Border Pill, TextBlock Label)> _toastPosButtons = [];
     private readonly Dictionary<ToastSize, (Border Pill, TextBlock Label)> _toastSizePills = [];
+    private readonly Dictionary<EdgePeekPreviewMode, (Border Pill, TextBlock Label)> _edgePeekModePills = [];
     private readonly Dictionary<string, (Border Box, TextBlock Title, TextBlock Sub)> _monitorDiagramBoxes = [];
     private readonly List<Border> _durationPresetPills = [];
     private readonly List<Border> _runningAppChips = [];
@@ -181,6 +185,21 @@ public sealed class SettingsWindow : Window
     private readonly TextBlock _scratchpadToastOpacityBadgeText;
     private readonly Border _scratchpadToastOpacityBadge;
     private readonly Button _previewToastBtn;
+
+    // Edge Peek tab controls
+    private readonly ToggleButton _edgePeekEnabledToggle;
+    private readonly Slider _edgePeekDelaySlider;
+    private readonly TextBlock _edgePeekDelayBadgeText;
+    private readonly Border _edgePeekDelayBadge;
+    private readonly Slider _edgePeekWidthSlider;
+    private readonly TextBlock _edgePeekWidthBadgeText;
+    private readonly Border _edgePeekWidthBadge;
+    private readonly Slider _edgePeekTriggerSlider;
+    private readonly TextBlock _edgePeekTriggerBadgeText;
+    private readonly Border _edgePeekTriggerBadge;
+    private readonly ToggleButton _edgePeekHideFullscreenToggle;
+    private readonly ToggleButton _edgePeekIgnoreSharedToggle;
+    private readonly Button _previewEdgePeekBtn;
     private readonly List<string> _scratchpadSuppressedProcs;
     private readonly TextBox _scratchpadSuppressProcBox;
     private readonly Button _addScratchpadSuppressBtn;
@@ -277,13 +296,15 @@ public sealed class SettingsWindow : Window
         Action? onPrepareExitForUpdate = null,
         string initialTab = "General",
         UpdateInfo? preloadedUpdate = null,
-        Action<ScratchpadConfig, ThemePalette, WindowBackdrop>? onPreviewScratchpadToast = null)
+        Action<ScratchpadConfig, ThemePalette, WindowBackdrop>? onPreviewScratchpadToast = null,
+        Action<EdgePeekConfig, ThemePalette, WindowBackdrop, int>? onPreviewEdgePeek = null)
     {
         _configManager = configManager;
         _monitors = monitors;
         _onSaveAndApply = onSaveAndApply;
         _onPrepareExitForUpdate = onPrepareExitForUpdate;
         _onPreviewScratchpadToast = onPreviewScratchpadToast;
+        _onPreviewEdgePeek = onPreviewEdgePeek;
 
         _monitors.Refresh();
         var cfg = configManager.Current;
@@ -300,6 +321,7 @@ public sealed class SettingsWindow : Window
         _selectedScratchpadMode = cfg.Scratchpad.Mode;
         _selectedToastPos = cfg.Scratchpad.ToastPosition;
         _selectedToastSize = cfg.Scratchpad.ToastSize;
+        _selectedEdgePeekMode = cfg.EdgePeek.PreviewMode;
         _customBase = ParseHexColor(cfg.CustomTheme.Base, Color.FromRgb(16, 20, 28));
         _customCanvas = ParseHexColor(cfg.CustomTheme.Canvas, Color.FromRgb(11, 15, 22));
         _customText = ParseHexColor(cfg.CustomTheme.Text, Color.FromRgb(242, 245, 251));
@@ -533,6 +555,104 @@ public sealed class SettingsWindow : Window
         _previewToastBtn.Padding = new Thickness(12, 6, 12, 6);
         _previewToastBtn.Click += (_, _) => _onPreviewScratchpadToast?.Invoke(BuildCurrentScratchpadDraftConfig(), _theme, _selectedBackdrop);
         _secondaryButtons.Add(_previewToastBtn);
+
+        // Edge Peek controls
+        _edgePeekEnabledToggle = CreateToggleSwitch(cfg.EdgePeek.Enabled);
+        _edgePeekHideFullscreenToggle = CreateToggleSwitch(cfg.EdgePeek.HideOnFullscreenApps);
+        _edgePeekIgnoreSharedToggle = CreateToggleSwitch(cfg.EdgePeek.IgnoreSharedMonitorEdges);
+
+        _edgePeekDelaySlider = new Slider
+        {
+            Minimum = 150,
+            Maximum = 1500,
+            Value = cfg.EdgePeek.HoverDelayMs,
+            TickFrequency = 50,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _edgePeekDelayBadgeText = new TextBlock
+        {
+            Text = $"{cfg.EdgePeek.HoverDelayMs} ms",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _edgePeekDelayBadge = new Border
+        {
+            MinWidth = 64,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _edgePeekDelayBadgeText
+        };
+        _edgePeekDelaySlider.ValueChanged += (_, e) =>
+            _edgePeekDelayBadgeText.Text = $"{(int)Math.Round(e.NewValue)} ms";
+
+        _edgePeekWidthSlider = new Slider
+        {
+            Minimum = 25,
+            Maximum = 60,
+            Value = cfg.EdgePeek.PeekWidthPercent,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _edgePeekWidthBadgeText = new TextBlock
+        {
+            Text = $"{cfg.EdgePeek.PeekWidthPercent} %",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _edgePeekWidthBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _edgePeekWidthBadgeText
+        };
+        _edgePeekWidthSlider.ValueChanged += (_, e) =>
+            _edgePeekWidthBadgeText.Text = $"{(int)Math.Round(e.NewValue)} %";
+
+        _edgePeekTriggerSlider = new Slider
+        {
+            Minimum = 1,
+            Maximum = 12,
+            Value = cfg.EdgePeek.EdgeTriggerPx,
+            TickFrequency = 1,
+            IsSnapToTickEnabled = true,
+            Width = 220
+        };
+        _edgePeekTriggerBadgeText = new TextBlock
+        {
+            Text = $"{cfg.EdgePeek.EdgeTriggerPx} px",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _edgePeekTriggerBadge = new Border
+        {
+            MinWidth = 58,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(12, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _edgePeekTriggerBadgeText
+        };
+        _edgePeekTriggerSlider.ValueChanged += (_, e) =>
+            _edgePeekTriggerBadgeText.Text = $"{(int)Math.Round(e.NewValue)} px";
+
+        _previewEdgePeekBtn = CreateRoundedButton("Preview Edge Peek", VectorIcons.EdgePeek);
+        _previewEdgePeekBtn.Padding = new Thickness(12, 6, 12, 6);
+        _previewEdgePeekBtn.Click += (_, _) => _onPreviewEdgePeek?.Invoke(
+            BuildCurrentEdgePeekDraftConfig(),
+            _theme,
+            _selectedBackdrop,
+            (int)Math.Round(_windowOpacitySlider.Value));
+        _secondaryButtons.Add(_previewEdgePeekBtn);
         _scratchpadSuppressedProcs = cfg.Scratchpad.SuppressedProcesses
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1110,7 +1230,13 @@ public sealed class SettingsWindow : Window
         _secondaryLabels.Add(versionTag);
         DockPanel.SetDock(versionTag, Dock.Bottom);
         sidebarDock.Children.Add(versionTag);
-        sidebarDock.Children.Add(navStack);
+        var navScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = navStack
+        };
+        sidebarDock.Children.Add(navScroll);
         _sidebarBorder.Child = sidebarDock;
 
         // Right page host
@@ -1726,6 +1852,79 @@ public sealed class SettingsWindow : Window
             "Stash the focused app into the scratchpad, or pull a scratchpad app back into your current workspace.",
             _moveScratchpadBox));
         _pages["Scratchpad"] = scratchpadPage;
+
+        // === 4C. EDGE PEEK ===
+        var edgePeekPage = new StackPanel();
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Enable Mouse Edge Peek",
+            "Hold your cursor at the left or right edge of a monitor to peek at the adjacent workspace, then click the preview to shift directly to it.",
+            _edgePeekEnabledToggle));
+
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Preview Style",
+            "State Preview shows a live-captured screenshot of the apps peeking over; Privacy shows a large near-actual-scale layout blueprint with app icons and app names only.",
+            CreateSegmentedControl(
+                [(EdgePeekPreviewMode.StatePreview, "State Preview (Screenshot)"), (EdgePeekPreviewMode.Privacy, "Privacy (App Layout)")],
+                _edgePeekModePills,
+                v => { _selectedEdgePeekMode = v; UpdateAllSelectorsVisuals(); })));
+
+        var epDelayRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        epDelayRow.Children.Add(_edgePeekDelaySlider);
+        epDelayRow.Children.Add(_edgePeekDelayBadge);
+        var epDelayStack = new StackPanel { Orientation = Orientation.Vertical };
+        epDelayStack.Children.Add(epDelayRow);
+        epDelayStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Snappy · 200ms", 200), ("Balanced · 350ms", 350), ("Deliberate · 600ms", 600), ("Slow · 900ms", 900) },
+            v => _edgePeekDelaySlider.Value = v));
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Edge Hover Delay",
+            "How long the mouse must rest on the left or right monitor edge before the peek preview appears.",
+            epDelayStack));
+
+        var epWidthRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        epWidthRow.Children.Add(_edgePeekWidthSlider);
+        epWidthRow.Children.Add(_edgePeekWidthBadge);
+        var epWidthStack = new StackPanel { Orientation = Orientation.Vertical };
+        epWidthStack.Children.Add(epWidthRow);
+        epWidthStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Compact · 30%", 30), ("Balanced · 40%", 40), ("Large · 50%", 50), ("Wide · 60%", 60) },
+            v => _edgePeekWidthSlider.Value = v));
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Peek Preview Scale",
+            "Size of the peeking workspace relative to your monitor (larger values bring apps closer to actual scale).",
+            epWidthStack));
+
+        var epTriggerRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        epTriggerRow.Children.Add(_edgePeekTriggerSlider);
+        epTriggerRow.Children.Add(_edgePeekTriggerBadge);
+        var epTriggerStack = new StackPanel { Orientation = Orientation.Vertical };
+        epTriggerStack.Children.Add(epTriggerRow);
+        epTriggerStack.Children.Add(CreateSurfacePresetRow(
+            new[] { ("Exact · 2px", 2), ("Normal · 4px", 4), ("Generous · 8px", 8) },
+            v => _edgePeekTriggerSlider.Value = v));
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Edge Hot-Zone Thickness",
+            "Pixel width of the left and right edge detection strip (top and bottom corners are excluded automatically).",
+            epTriggerStack));
+
+        edgePeekPage.Children.Add(CreateGroupHeader("Behavior & Multi-Monitor"));
+
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Hide on Fullscreen Apps & Games",
+            "Suppress Edge Peek on any monitor running a fullscreen game or video.",
+            _edgePeekHideFullscreenToggle));
+
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Skip Shared Monitor Borders",
+            "Only trigger on outer screen edges, ignoring interior seams where two monitors meet.",
+            _edgePeekIgnoreSharedToggle));
+
+        edgePeekPage.Children.Add(CreateSettingCard(
+            "Test Edge Peek",
+            "Preview your selected Preview Style and Peek Scale live on the right edge of your active monitor.",
+            _previewEdgePeekBtn));
+
+        _pages["EdgePeek"] = edgePeekPage;
 
         // === 5. MONITORS ===
         var monitorsPage = new StackPanel();
@@ -3256,6 +3455,17 @@ public sealed class SettingsWindow : Window
             .ToList()
     };
 
+    private EdgePeekConfig BuildCurrentEdgePeekDraftConfig() => new()
+    {
+        Enabled = _edgePeekEnabledToggle.IsChecked ?? true,
+        PreviewMode = _selectedEdgePeekMode,
+        HoverDelayMs = (int)Math.Round(_edgePeekDelaySlider.Value),
+        PeekWidthPercent = (int)Math.Round(_edgePeekWidthSlider.Value),
+        EdgeTriggerPx = (int)Math.Round(_edgePeekTriggerSlider.Value),
+        HideOnFullscreenApps = _edgePeekHideFullscreenToggle.IsChecked ?? true,
+        IgnoreSharedMonitorEdges = _edgePeekIgnoreSharedToggle.IsChecked ?? false
+    };
+
 
     private Border CreateSegmentedControl<T>(
         (T Value, string Label)[] options,
@@ -3366,6 +3576,7 @@ public sealed class SettingsWindow : Window
         ApplySegmented(_barPosPills, _selectedBarPos);
         ApplySegmented(_scratchpadModePills, _selectedScratchpadMode);
         ApplySegmented(_toastSizePills, _selectedToastSize);
+        ApplySegmented(_edgePeekModePills, _selectedEdgePeekMode);
 
         // Titlebar mode badge
         _modeBadgeText.Text = _selectedMode == WorkspaceMode.Global ? "GLOBAL" : "INDEPENDENT";
@@ -3523,6 +3734,12 @@ public sealed class SettingsWindow : Window
         _scratchpadToastDurationBadgeText.Foreground = accentBrush;
         _scratchpadToastOpacityBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
         _scratchpadToastOpacityBadgeText.Foreground = accentBrush;
+        _edgePeekDelayBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _edgePeekDelayBadgeText.Foreground = accentBrush;
+        _edgePeekWidthBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _edgePeekWidthBadgeText.Foreground = accentBrush;
+        _edgePeekTriggerBadge.Background = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.Accent, 34));
+        _edgePeekTriggerBadgeText.Foreground = accentBrush;
 
         foreach (var pill in _durationPresetPills.Concat(_runningAppChips).Concat(_surfacePresetPills))
         {
@@ -3851,6 +4068,16 @@ public sealed class SettingsWindow : Window
                 ToastOpacity = (int)Math.Round(_scratchpadToastOpacitySlider.Value),
                 DisabledMonitors = disabledScratchpadMonitors
             },
+            EdgePeek = new EdgePeekConfig
+            {
+                Enabled = _edgePeekEnabledToggle.IsChecked ?? true,
+                PreviewMode = _selectedEdgePeekMode,
+                HoverDelayMs = (int)Math.Round(_edgePeekDelaySlider.Value),
+                PeekWidthPercent = (int)Math.Round(_edgePeekWidthSlider.Value),
+                EdgeTriggerPx = (int)Math.Round(_edgePeekTriggerSlider.Value),
+                HideOnFullscreenApps = _edgePeekHideFullscreenToggle.IsChecked ?? true,
+                IgnoreSharedMonitorEdges = _edgePeekIgnoreSharedToggle.IsChecked ?? false
+            },
             Updates = new UpdateConfig
             {
                 CheckOnStartup = _checkUpdatesStartupToggle.IsChecked ?? true,
@@ -3927,6 +4154,13 @@ public sealed class SettingsWindow : Window
         _selectedToastSize = def.Scratchpad.ToastSize;
         _scratchpadToastDurationSlider.Value = def.Scratchpad.ToastDurationMs;
         _scratchpadToastOpacitySlider.Value = def.Scratchpad.ToastOpacity;
+        _edgePeekEnabledToggle.IsChecked = def.EdgePeek.Enabled;
+        _selectedEdgePeekMode = def.EdgePeek.PreviewMode;
+        _edgePeekDelaySlider.Value = def.EdgePeek.HoverDelayMs;
+        _edgePeekWidthSlider.Value = def.EdgePeek.PeekWidthPercent;
+        _edgePeekTriggerSlider.Value = def.EdgePeek.EdgeTriggerPx;
+        _edgePeekHideFullscreenToggle.IsChecked = def.EdgePeek.HideOnFullscreenApps;
+        _edgePeekIgnoreSharedToggle.IsChecked = def.EdgePeek.IgnoreSharedMonitorEdges;
         _scratchpadSuppressedProcs.Clear();
         _scratchpadSuppressProcBox.Text = string.Empty;
         RebuildScratchpadSuppressedList();

@@ -34,6 +34,16 @@ public partial class App : System.Windows.Application
     private readonly Dictionary<IntPtr, int> _pendingTransitionDirection = [];
     private DispatcherTimer _sessionSaveTimer = null!;
     private DispatcherTimer _scratchpadSuppressionTimer = null!;
+    private readonly WorkspaceSnapshotCache _snapshotCache = new();
+    private DispatcherTimer _edgePeekTimer = null!;
+    private WorkspaceEdgePeekWindow? _edgePeekWindow;
+    private IntPtr _edgeHoverMonitor;
+    private EdgePeekSide? _edgeHoverSide;
+    private long _edgeHoverStartTick;
+    private long _edgePeekLeaveTick;
+    private long _edgePeekCooldownUntilTick;
+    private bool _edgePeekRequireLeaveEdge;
+    private bool _edgePeekIsDemoPreview;
     private WorkspaceOverviewWindow? _overviewWindow;
     private SettingsWindow? _settingsWindow;
 
@@ -53,6 +63,8 @@ public partial class App : System.Windows.Application
         }
 
         _config = new ConfigManager();
+        _edgePeekTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        _edgePeekTimer.Tick += (_, _) => PollEdgePeek();
         _scratchpadSuppressionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _scratchpadSuppressionTimer.Tick += (_, _) => _engine.EnforceScratchpadSuppression();
         _sessionSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
@@ -78,6 +90,7 @@ public partial class App : System.Windows.Application
 
         _engine.BeforeWorkspaceSwitch += OnBeforeWorkspaceSwitch;
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
+        _engine.WorkspacesSwapped += (monHandle, wsA, wsB) => Dispatcher.BeginInvoke(() => _snapshotCache.SwapSnapshots(monHandle, wsA, wsB));
         _engine.ScratchpadOverlaysChanged += OnScratchpadOverlaysChanged;
         _engine.ScratchpadZOrderNeedsSync += OnScratchpadZOrderNeedsSync;
         _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
@@ -259,6 +272,8 @@ public partial class App : System.Windows.Application
                 _scratchpadToastsByMonitor[stale].Close();
                 _scratchpadToastsByMonitor.Remove(stale);
             }
+            _snapshotCache.PruneMonitors(activeHandles);
+            DismissEdgePeek(immediate: true);
             SyncScratchpadDimOverlays();
             SyncPersistentBars();
         });
@@ -275,7 +290,9 @@ public partial class App : System.Windows.Application
         _engine.ApplyConfig(cfg);
         UpdateTrayAppearance();
         SyncPersistentBars();
+        _snapshotCache.PruneAboveWorkspace(cfg.WorkspaceCount);
         SyncScratchpadDimOverlays();
+        SyncEdgePeekTimer();
         return RegisterConfiguredHotkeys(cfg);
     }
 
@@ -345,11 +362,18 @@ public partial class App : System.Windows.Application
 
     private void OnBeforeWorkspaceSwitch(MonitorState monitor, int fromWs, int toWs)
     {
-        if (_config.Current.AnimationStyle == SwitchAnimationStyle.None)
-            return;
-
         Dispatcher.Invoke(() =>
         {
+            DismissEdgePeek(immediate: true);
+
+            // Always capture a crisp screenshot of the workspace being left when Edge Peek is enabled
+            // (independent of whether switch animations are turned on).
+            if (_config.Current.EdgePeek.Enabled)
+                _snapshotCache.CaptureWorkArea(monitor, fromWs);
+
+            if (_config.Current.AnimationStyle == SwitchAnimationStyle.None)
+                return;
+
             if (!_transitionOverlays.TryGetValue(monitor.Handle, out var overlay))
             {
                 overlay = new WorkspaceTransitionOverlay();
@@ -792,6 +816,284 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void SyncEdgePeekTimer()
+    {
+        if (_config.Current.EdgePeek.Enabled)
+        {
+            if (!_edgePeekTimer.IsEnabled)
+                _edgePeekTimer.Start();
+        }
+        else
+        {
+            _edgePeekTimer.Stop();
+            DismissEdgePeek(immediate: true);
+        }
+    }
+
+    private void DismissEdgePeek(bool immediate = false)
+    {
+        _edgeHoverMonitor = IntPtr.Zero;
+        _edgeHoverSide = null;
+        _edgeHoverStartTick = 0;
+        _edgePeekLeaveTick = 0;
+        _edgePeekIsDemoPreview = false;
+        _edgePeekWindow?.HidePeek(immediate);
+    }
+
+    private static bool IsAnyMouseButtonPressed() =>
+        (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0
+        || (NativeMethods.GetAsyncKeyState(NativeMethods.VK_RBUTTON) & 0x8000) != 0
+        || (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MBUTTON) & 0x8000) != 0;
+
+    private bool HasAdjacentMonitorOnEdge(MonitorState monitor, EdgePeekSide side, int cursorY)
+    {
+        const int seamTolerance = 10;
+        foreach (var other in _monitors.Monitors)
+        {
+            if (other.Handle == monitor.Handle)
+                continue;
+
+            bool verticalOverlap = cursorY >= other.Bounds.Top - seamTolerance && cursorY <= other.Bounds.Bottom + seamTolerance;
+            if (!verticalOverlap)
+                continue;
+
+            if (side == EdgePeekSide.Left && Math.Abs(other.Bounds.Right - monitor.Bounds.Left) <= seamTolerance)
+                return true;
+            if (side == EdgePeekSide.Right && Math.Abs(other.Bounds.Left - monitor.Bounds.Right) <= seamTolerance)
+                return true;
+        }
+        return false;
+    }
+
+    private void PollEdgePeek()
+    {
+        var epCfg = _config.Current.EdgePeek;
+        if (!epCfg.Enabled && !_edgePeekIsDemoPreview)
+            return;
+
+        if (!NativeMethods.GetCursorPos(out var pt))
+            return;
+
+        long now = Environment.TickCount64;
+
+        // If a peek window is currently visible, keep it open while the cursor stays on the preview or its trigger edge
+        if (_edgePeekWindow is { IsPeeking: true })
+        {
+            if (_overviewWindow is { IsVisible: true })
+            {
+                DismissEdgePeek(immediate: true);
+                return;
+            }
+
+            bool onPreview = _edgePeekWindow.ContainsScreenPoint(pt.X, pt.Y, padPx: 14);
+            bool onTriggerEdge = false;
+            var peekMon = _monitors.GetMonitorByHandle(_edgePeekWindow.MonitorHandle);
+            if (peekMon is not null)
+            {
+                double scale = peekMon.DpiScale > 0 ? peekMon.DpiScale : 1.0;
+                int trigPx = Math.Max(4, (int)Math.Round(epCfg.EdgeTriggerPx * scale) + 6);
+                bool inY = pt.Y >= peekMon.WorkArea.Top && pt.Y <= peekMon.WorkArea.Bottom;
+                if (inY)
+                {
+                    onTriggerEdge = _edgePeekWindow.ActiveSide == EdgePeekSide.Left
+                        ? (pt.X >= peekMon.Bounds.Left && pt.X <= peekMon.Bounds.Left + trigPx)
+                        : (pt.X <= peekMon.Bounds.Right && pt.X >= peekMon.Bounds.Right - trigPx);
+                }
+            }
+
+            if (onPreview || onTriggerEdge)
+            {
+                _edgePeekLeaveTick = 0;
+                return;
+            }
+
+            if (_edgePeekLeaveTick == 0)
+            {
+                _edgePeekLeaveTick = now;
+                return;
+            }
+
+            int graceMs = _edgePeekIsDemoPreview ? 450 : 180;
+            if (now - _edgePeekLeaveTick >= graceMs)
+                DismissEdgePeek(immediate: false);
+            return;
+        }
+
+        if (!epCfg.Enabled)
+            return;
+
+        if (now < _edgePeekCooldownUntilTick)
+            return;
+
+        // Never trigger while dragging windows, selecting text, or while Overview is open
+        if (IsAnyMouseButtonPressed() || _overviewWindow is { IsVisible: true })
+        {
+            _edgeHoverMonitor = IntPtr.Zero;
+            _edgeHoverSide = null;
+            return;
+        }
+
+        IntPtr monHandle = NativeMethods.MonitorFromPoint(pt, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        var mon = _monitors.GetMonitorByHandle(monHandle);
+        if (mon is null || _engine.IsMonitorDisabled(monHandle) || _engine.IsScratchpadOpenOnMonitor(monHandle))
+        {
+            _edgeHoverMonitor = IntPtr.Zero;
+            _edgeHoverSide = null;
+            _edgePeekRequireLeaveEdge = false;
+            return;
+        }
+
+        double dpiScale = mon.DpiScale > 0 ? mon.DpiScale : 1.0;
+        int triggerPx = Math.Max(1, (int)Math.Round(epCfg.EdgeTriggerPx * dpiScale));
+        int cornerDeadZonePx = (int)Math.Round(56 * dpiScale);
+
+        bool inVerticalSafeZone =
+            pt.Y >= mon.WorkArea.Top + cornerDeadZonePx &&
+            pt.Y <= mon.WorkArea.Bottom - cornerDeadZonePx;
+
+        EdgePeekSide? side = null;
+        if (inVerticalSafeZone)
+        {
+            if (pt.X >= mon.Bounds.Left && pt.X < mon.Bounds.Left + triggerPx)
+                side = EdgePeekSide.Left;
+            else if (pt.X <= mon.Bounds.Right && pt.X > mon.Bounds.Right - triggerPx)
+                side = EdgePeekSide.Right;
+        }
+
+        if (side is null)
+        {
+            _edgeHoverMonitor = IntPtr.Zero;
+            _edgeHoverSide = null;
+            _edgePeekRequireLeaveEdge = false;
+            return;
+        }
+
+        if (_edgePeekRequireLeaveEdge)
+            return;
+
+        if (epCfg.IgnoreSharedMonitorEdges && HasAdjacentMonitorOnEdge(mon, side.Value, pt.Y))
+        {
+            _edgeHoverMonitor = IntPtr.Zero;
+            _edgeHoverSide = null;
+            return;
+        }
+
+        if (_edgeHoverMonitor != monHandle || _edgeHoverSide != side.Value)
+        {
+            _edgeHoverMonitor = monHandle;
+            _edgeHoverSide = side.Value;
+            _edgeHoverStartTick = now;
+            return;
+        }
+
+        if (now - _edgeHoverStartTick < Math.Clamp(epCfg.HoverDelayMs, 150, 1500))
+            return;
+
+        // Re-verify fullscreen suppression only once dwell delay completes (zero idle polling cost!)
+        if (epCfg.HideOnFullscreenApps && _engine.IsMonitorRunningFullscreenApp(monHandle))
+        {
+            _edgePeekRequireLeaveEdge = true;
+            return;
+        }
+
+        int delta = side.Value == EdgePeekSide.Left ? -1 : 1;
+        int? targetWs = _engine.GetAdjacentWorkspaceNumber(monHandle, delta);
+        if (targetWs is null)
+        {
+            _edgePeekRequireLeaveEdge = true;
+            return;
+        }
+
+        var previewData = _engine.GetPreviewForWorkspace(monHandle, targetWs.Value);
+        if (previewData is null)
+            return;
+
+        EnsureEdgePeekWindow();
+        var snapshot = epCfg.PreviewMode == EdgePeekPreviewMode.StatePreview
+            ? _snapshotCache.GetSnapshot(monHandle, targetWs.Value)
+            : null;
+
+        _edgePeekIsDemoPreview = false;
+        _edgePeekLeaveTick = 0;
+        _edgePeekWindow!.ShowPeek(
+            previewData,
+            side.Value,
+            snapshot,
+            epCfg,
+            CurrentTheme,
+            _config.Current.Backdrop,
+            _config.Current.WindowOpacity,
+            pt.Y);
+    }
+
+    private void EnsureEdgePeekWindow()
+    {
+        _edgePeekWindow ??= new WorkspaceEdgePeekWindow((monHandle, ws) =>
+        {
+            _edgePeekCooldownUntilTick = Environment.TickCount64 + 650;
+            _edgePeekRequireLeaveEdge = true;
+            _edgeHoverMonitor = IntPtr.Zero;
+            _edgeHoverSide = null;
+            _engine.SwitchWorkspaceOnMonitor(monHandle, ws);
+        });
+    }
+
+    private void PreviewEdgePeekFromSettings(
+        EdgePeekConfig draftCfg,
+        ThemePalette previewTheme,
+        WindowBackdrop previewBackdrop,
+        int previewWindowOpacity)
+    {
+        _monitors.Refresh();
+        IntPtr activeMon = _monitors.GetActiveMonitor(_config.Current.TargetMode);
+        if (_engine.IsMonitorDisabled(activeMon))
+        {
+            var firstEnabled = _monitors.Monitors.FirstOrDefault(m => !_engine.IsMonitorDisabled(m.Handle));
+            if (firstEnabled is null)
+            {
+                ShowScratchpadToast(activeMon, "Edge Peek Preview", "All monitors have Workspaces disabled", isWarning: true, iconPathData: VectorIcons.EdgePeek);
+                return;
+            }
+            activeMon = firstEnabled.Handle;
+        }
+
+        int? targetWs = _engine.GetAdjacentWorkspaceNumber(activeMon, 1)
+            ?? _engine.GetAdjacentWorkspaceNumber(activeMon, -1);
+        int wsToShow = targetWs ?? _engine.GetActiveWorkspace(activeMon);
+
+        var data = _engine.GetPreviewForWorkspace(activeMon, wsToShow);
+        if (data is null)
+            return;
+
+        var snapshot = draftCfg.PreviewMode == EdgePeekPreviewMode.StatePreview
+            ? _snapshotCache.GetSnapshot(activeMon, wsToShow)
+            : null;
+
+        // If previewing StatePreview and no cached snapshot exists for that workspace yet, capture current monitor as a live demo sample
+        if (draftCfg.PreviewMode == EdgePeekPreviewMode.StatePreview && snapshot is null)
+        {
+            _snapshotCache.CaptureWorkArea(data.Monitor, _engine.GetActiveWorkspace(activeMon));
+            snapshot = _snapshotCache.GetSnapshot(activeMon, _engine.GetActiveWorkspace(activeMon));
+        }
+
+        EnsureEdgePeekWindow();
+        if (!_edgePeekTimer.IsEnabled)
+            _edgePeekTimer.Start();
+
+        _edgePeekIsDemoPreview = true;
+        _edgePeekLeaveTick = Environment.TickCount64;
+        _edgePeekWindow!.ShowPeek(
+            data,
+            EdgePeekSide.Right,
+            snapshot,
+            draftCfg,
+            previewTheme,
+            previewBackdrop,
+            previewWindowOpacity,
+            cursorScreenY: 0,
+            isPreviewDemo: true);
+    }
+
     private void TogglePin()
     {
         var result = _engine.TogglePinActiveWindow();
@@ -810,6 +1112,7 @@ public partial class App : System.Windows.Application
 
     private void ToggleOverviewForMonitor(IntPtr monitorHandle)
     {
+        DismissEdgePeek(immediate: true);
         Dispatcher.Invoke(() =>
         {
             if (_overviewWindow is { IsVisible: true })
@@ -892,7 +1195,8 @@ public partial class App : System.Windows.Application
                         overrideTheme: previewTheme,
                         overrideBackdrop: previewBackdrop,
                         iconPathData: VectorIcons.Scratchpad);
-                });
+                },
+                PreviewEdgePeekFromSettings);
             _settingsWindow.WindowFocusChanged += OnSettingsWindowFocusChanged;
             _settingsWindow.Closed += (_, _) =>
             {
@@ -1022,6 +1326,9 @@ public partial class App : System.Windows.Application
             bar.Close();
         _sessionSaveTimer?.Stop();
         _scratchpadSuppressionTimer?.Stop();
+        _edgePeekTimer?.Stop();
+        _edgePeekWindow?.Close();
+        _snapshotCache.Clear();
         foreach (var overlay in _transitionOverlays.Values)
             overlay.Close();
         foreach (var dim in _scratchpadDimOverlays.Values)

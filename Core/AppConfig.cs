@@ -26,6 +26,7 @@ public sealed class AppConfig
     public KeybindConfig Keybinds { get; set; } = new();
     public WindowRulesConfig Rules { get; set; } = new();
     public ScratchpadConfig Scratchpad { get; set; } = new();
+    public EdgePeekConfig EdgePeek { get; set; } = new();
     public UpdateConfig Updates { get; set; } = new();
 
 
@@ -110,6 +111,16 @@ public sealed class AppConfig
             ToastOpacity = Scratchpad.ToastOpacity,
             DisabledMonitors = [.. Scratchpad.DisabledMonitors]
         },
+        EdgePeek = new EdgePeekConfig
+        {
+            Enabled = EdgePeek.Enabled,
+            PreviewMode = EdgePeek.PreviewMode,
+            HoverDelayMs = EdgePeek.HoverDelayMs,
+            PeekWidthPercent = EdgePeek.PeekWidthPercent,
+            EdgeTriggerPx = EdgePeek.EdgeTriggerPx,
+            HideOnFullscreenApps = EdgePeek.HideOnFullscreenApps,
+            IgnoreSharedMonitorEdges = EdgePeek.IgnoreSharedMonitorEdges
+        },
         Updates = new UpdateConfig
         {
             CheckOnStartup = Updates.CheckOnStartup,
@@ -141,6 +152,10 @@ public sealed class AppConfig
             .Where(s => s.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        EdgePeek ??= new EdgePeekConfig();
+        EdgePeek.HoverDelayMs = Math.Clamp(EdgePeek.HoverDelayMs, 150, 1500);
+        EdgePeek.PeekWidthPercent = Math.Clamp(EdgePeek.PeekWidthPercent, 25, 60);
+        EdgePeek.EdgeTriggerPx = Math.Clamp(EdgePeek.EdgeTriggerPx, 1, 12);
         Updates ??= new UpdateConfig();
         if (string.IsNullOrWhiteSpace(Updates.Repository)) Updates.Repository = "ZeyoYT/Win-Workspaces";
 
@@ -258,4 +273,15 @@ public sealed class ScratchpadConfig
     public int ToastDurationMs { get; set; } = 1800;
     public int ToastOpacity { get; set; } = 88;
     public List<string> DisabledMonitors { get; set; } = [];
+}
+
+public sealed class EdgePeekConfig
+{
+    public bool Enabled { get; set; } = true;
+    public EdgePeekPreviewMode PreviewMode { get; set; } = EdgePeekPreviewMode.StatePreview;
+    public int HoverDelayMs { get; set; } = 350;
+    public int PeekWidthPercent { get; set; } = 40;
+    public int EdgeTriggerPx { get; set; } = 4;
+    public bool HideOnFullscreenApps { get; set; } = true;
+    public bool IgnoreSharedMonitorEdges { get; set; } = false;
 }

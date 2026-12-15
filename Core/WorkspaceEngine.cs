@@ -59,6 +59,7 @@ public sealed class WorkspaceEngine
 
     public event Action<MonitorState, int, int>? BeforeWorkspaceSwitch;
     public event Action<MonitorState, int, int, WorkspaceMode>? WorkspaceSwitched;
+    public event Action<IntPtr, int, int>? WorkspacesSwapped;
     public event Action? ScratchpadOverlaysChanged;
     public event Action? ScratchpadZOrderNeedsSync;
 
@@ -396,6 +397,67 @@ public sealed class WorkspaceEngine
         }
     }
 
+    public int? GetAdjacentWorkspaceNumber(IntPtr monitorHandle, int delta)
+    {
+        if (delta == 0 || WorkspaceCount < 2 || IsMonitorDisabled(monitorHandle))
+            return null;
+
+        _activeWorkspacePerMonitor.TryAdd(monitorHandle, 1);
+        int current = _activeWorkspacePerMonitor[monitorHandle];
+        int next = current + delta;
+
+        if (WrapAround)
+        {
+            if (next < 1) next = WorkspaceCount;
+            if (next > WorkspaceCount) next = 1;
+        }
+        else
+        {
+            if (next < 1 || next > WorkspaceCount)
+                return null;
+        }
+
+        return next == current ? null : next;
+    }
+
+    public bool IsMonitorRunningFullscreenApp(IntPtr monitorHandle)
+    {
+        var mon = _monitors.GetMonitorByHandle(monitorHandle);
+        if (mon is null)
+            return false;
+
+        try
+        {
+            if (NativeMethods.SHQueryUserNotificationState(out int quns) == 0
+                && (quns == NativeMethods.QUNS_RUNNING_D3D_FULL_SCREEN || quns == NativeMethods.QUNS_PRESENTATION_MODE))
+            {
+                IntPtr fg = NativeMethods.GetForegroundWindow();
+                if (fg != IntPtr.Zero
+                    && IsEligibleExternalOnScreenWindow(fg, monitorHandle, forFullscreenCheck: true))
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+
+        bool isFullscreen = false;
+        NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            if (!IsEligibleExternalOnScreenWindow(hwnd, monitorHandle, forFullscreenCheck: false))
+                return true;
+
+            string? proc = WindowTracker.GetProcessName(hwnd);
+            if (!IsEligibleForFullscreenDetection(hwnd, proc))
+                return true;
+
+            isFullscreen = IsFullscreenWindowOnMonitor(hwnd, mon);
+            return false;
+        }, IntPtr.Zero);
+
+        return isFullscreen;
+    }
+
     public void SwitchRelativeWorkspace(int delta)
     {
         SyncMonitors();
@@ -612,6 +674,7 @@ public sealed class WorkspaceEngine
         }
 
         SyncHiddenJournal();
+        WorkspacesSwapped?.Invoke(monitor, wsA, wsB);
         WorkspaceSwitched?.Invoke(monState, _activeWorkspacePerMonitor[monitor], WorkspaceCount, Mode);
     }
 
@@ -900,7 +963,8 @@ public sealed class WorkspaceEngine
 
             string title = WindowTracker.GetWindowTitle(hwnd);
             var icon = WindowTracker.GetWindowIcon(hwnd);
-            windows.Add(new WindowSnapshot(hwnd, title, rect, icon, pinned));
+            string proc = WindowTracker.GetProcessName(hwnd) ?? string.Empty;
+            windows.Add(new WindowSnapshot(hwnd, title, rect, icon, pinned, proc));
         }
 
         return new SingleWorkspacePreviewData(monState, workspace, workspace == activeWs, windows);
@@ -938,7 +1002,8 @@ public sealed class WorkspaceEngine
 
             string title = WindowTracker.GetWindowTitle(hwnd);
             var icon = WindowTracker.GetWindowIcon(hwnd);
-            var snapshot = new WindowSnapshot(hwnd, title, rect, icon, pinned);
+            string proc = WindowTracker.GetProcessName(hwnd) ?? string.Empty;
+            var snapshot = new WindowSnapshot(hwnd, title, rect, icon, pinned, proc);
 
             if (pinned)
             {

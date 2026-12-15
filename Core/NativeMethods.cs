@@ -61,6 +61,11 @@ public static class NativeMethods
     public const uint BI_RGB = 0;
 
     public const int WM_DISPLAYCHANGE = 0x007E;
+    public const int WM_MOUSEACTIVATE = 0x0021;
+    public const int MA_NOACTIVATE = 3;
+    public const int VK_LBUTTON = 0x01;
+    public const int VK_RBUTTON = 0x02;
+    public const int VK_MBUTTON = 0x04;
     public const int WM_HOTKEY = 0x0312;
     public const uint WM_GETICON = 0x007F;
     public const int ICON_SMALL = 0;
@@ -220,6 +225,9 @@ public static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);

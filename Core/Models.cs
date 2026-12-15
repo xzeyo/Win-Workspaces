@@ -31,6 +31,18 @@ public enum ToastSize
     Large
 }
 
+public enum EdgePeekSide
+{
+    Left,
+    Right
+}
+
+public enum EdgePeekPreviewMode
+{
+    StatePreview,
+    Privacy
+}
+
 public enum MonitorTargetMode
 {
     Cursor,
@@ -116,7 +128,8 @@ public sealed record WindowSnapshot(
     string Title,
     NativeMethods.RECT Bounds,
     ImageSource? Icon,
-    bool IsPinned);
+    bool IsPinned,
+    string ProcessName = "");
 
 public sealed record WorkspaceOverviewData(
     MonitorState Monitor,
