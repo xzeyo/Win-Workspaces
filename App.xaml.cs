@@ -366,13 +366,15 @@ public partial class App : System.Windows.Application
         {
             DismissEdgePeek(immediate: true);
 
-            // Always capture a crisp screenshot of the workspace being left when Edge Peek is enabled
-            // (independent of whether switch animations are turned on).
-            if (_config.Current.EdgePeek.Enabled)
-                _snapshotCache.CaptureWorkArea(monitor, fromWs);
+            bool needStateSnapshot = _config.Current.EdgePeek.Enabled
+                && _config.Current.EdgePeek.PreviewMode == EdgePeekPreviewMode.StatePreview;
 
             if (_config.Current.AnimationStyle == SwitchAnimationStyle.None)
+            {
+                if (needStateSnapshot)
+                    _snapshotCache.CaptureWorkArea(monitor, fromWs);
                 return;
+            }
 
             if (!_transitionOverlays.TryGetValue(monitor.Handle, out var overlay))
             {
@@ -382,6 +384,10 @@ public partial class App : System.Windows.Application
 
             if (overlay.PrepareBeforeSwitch(monitor))
             {
+                // Reuse the exact BitBlt already captured by WorkspaceTransitionOverlay (zero second screen readback!)
+                if (needStateSnapshot)
+                    overlay.SaveOutgoingSnapshot(_snapshotCache, monitor, fromWs);
+
                 _pendingTransitionDirection[monitor.Handle] = toWs >= fromWs ? 1 : -1;
 
                 // Keep Persistent Bar and OSD cleanly stacked above the transition surface
@@ -389,6 +395,10 @@ public partial class App : System.Windows.Application
                     bar.BringToTopNoActivate();
                 if (_osdByMonitor.TryGetValue(monitor.Handle, out var osd))
                     osd.BringToTopNoActivate();
+            }
+            else if (needStateSnapshot)
+            {
+                _snapshotCache.CaptureWorkArea(monitor, fromWs);
             }
         });
     }
@@ -1093,7 +1103,7 @@ public partial class App : System.Windows.Application
             previewTheme,
             previewBackdrop,
             previewWindowOpacity,
-            cursorScreenY: 0,
+            cursorScreenY: null,
             isPreviewDemo: true);
     }
 
@@ -1331,7 +1341,7 @@ public partial class App : System.Windows.Application
         _scratchpadSuppressionTimer?.Stop();
         _edgePeekTimer?.Stop();
         _edgePeekWindow?.Close();
-        _snapshotCache.Clear();
+        _snapshotCache.Dispose();
         foreach (var overlay in _transitionOverlays.Values)
             overlay.Close();
         foreach (var dim in _scratchpadDimOverlays.Values)

@@ -58,6 +58,7 @@ public static class NativeMethods
     public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     public const uint SRCCOPY = 0x00CC0020;
     public const uint DIB_RGB_COLORS = 0;
+    public const int HALFTONE = 4;
     public const uint BI_RGB = 0;
 
     public const int WM_DISPLAYCHANGE = 0x007E;
@@ -195,6 +196,17 @@ public static class NativeMethods
 
     [DllImport("gdi32.dll")]
     public static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, uint dwRop);
+
+    [DllImport("gdi32.dll")]
+    public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool StretchBlt(
+        IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
+        IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetDC(IntPtr hWnd);

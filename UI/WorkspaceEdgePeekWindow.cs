@@ -6,6 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Workspaces.Core;
 
 namespace Workspaces.UI;
@@ -28,7 +29,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
     private readonly Action<IntPtr, int, IntPtr> _onShiftToWorkspace;
 
     private IntPtr _hwnd;
-    private bool _backdropActive;
+    private double _lastDpiScale = 1.0;
     private bool _isHovering;
     private bool _isShowing;
     private int _animGen;
@@ -46,7 +47,8 @@ public sealed class WorkspaceEdgePeekWindow : Window
         _onShiftToWorkspace = onShiftToWorkspace;
 
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = false;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
         Topmost = true;
         ShowInTaskbar = false;
         ShowActivated = false;
@@ -63,9 +65,10 @@ public sealed class WorkspaceEdgePeekWindow : Window
 
         _rootFrame = new Border
         {
+            CornerRadius = new CornerRadius(UiTokens.RadiusFloat),
             BorderThickness = new Thickness(1.25),
             Padding = new Thickness(12, 10, 12, 11),
-            Background = Brushes.Transparent,
+            Margin = new Thickness(4),
             RenderTransform = _slideTransform,
             Child = _contentStack
         };
@@ -120,23 +123,35 @@ public sealed class WorkspaceEdgePeekWindow : Window
         ThemePalette theme,
         WindowBackdrop backdrop,
         int windowOpacity,
-        int cursorScreenY,
+        int? cursorScreenY,
         bool isPreviewDemo = false)
     {
         _animGen++;
+        int gen = _animGen;
         bool wasVisible = IsVisible && _isShowing && MonitorHandle == data.Monitor.Handle && ActiveSide == side;
 
         MonitorHandle = data.Monitor.Handle;
         ActiveSide = side;
         TargetWorkspace = data.Workspace;
         _lastTheme = theme;
+        _lastDpiScale = data.Monitor.DpiScale > 0 ? data.Monitor.DpiScale : 1.0;
         _defaultShiftText = isPreviewDemo ? "Preview · Click to shift" : "Click to shift";
 
         _rootFrame.BeginAnimation(OpacityProperty, null);
         _slideTransform.BeginAnimation(TranslateTransform.XProperty, null);
 
-        if (_hwnd != IntPtr.Zero)
-            _backdropActive = WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, windowOpacity, isAlwaysInactive: true);
+        // Smooth translucent surface matching the active theme without legacy ACCENT_ENABLE_ACRYLICBLURBEHIND DWM lag
+        byte topAlpha = backdrop == WindowBackdrop.Solid
+            ? (byte)255
+            : (byte)Math.Clamp(Math.Max(Surfaces.PanelAlpha + 26, theme.IsLight ? 236 : 218), 190, 250);
+        byte bottomAlpha = (byte)Math.Min(255, topAlpha + 18);
+        var bgBrush = new LinearGradientBrush(
+            ThemePalette.WithAlpha(theme.WindowBg, topAlpha),
+            ThemePalette.WithAlpha(theme.WindowBg, bottomAlpha),
+            new Point(0, 0),
+            new Point(0, 1));
+        bgBrush.Freeze();
+        _rootFrame.Background = bgBrush;
 
         BuildPeekContent(data, side, cachedSnapshot, peekCfg, theme);
         UpdateHoverBorder();
@@ -144,14 +159,25 @@ public sealed class WorkspaceEdgePeekWindow : Window
         SizeToContent = SizeToContent.Manual;
         SizeToContent = SizeToContent.WidthAndHeight;
 
+        double startX = side == EdgePeekSide.Left ? -28 : 28;
+        if (!wasVisible)
+        {
+            _rootFrame.Opacity = 0.0;
+            _slideTransform.X = startX;
+            _rootFrame.CacheMode = new BitmapCache { RenderAtScale = _lastDpiScale };
+        }
+        else
+        {
+            _rootFrame.CacheMode = null;
+            _rootFrame.Opacity = 1.0;
+            _slideTransform.X = 0.0;
+        }
+
         if (!IsVisible)
             Show();
 
         if (_hwnd == IntPtr.Zero)
             _hwnd = new WindowInteropHelper(this).Handle;
-
-        if (_hwnd != IntPtr.Zero)
-            _backdropActive = WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, windowOpacity, isAlwaysInactive: true);
 
         UpdateLayout();
         PositionAtMonitorEdge(data.Monitor, side, cursorScreenY);
@@ -160,17 +186,26 @@ public sealed class WorkspaceEdgePeekWindow : Window
 
         if (!wasVisible)
         {
-            double startX = side == EdgePeekSide.Left ? -26 : 26;
-            _slideTransform.X = startX;
-            var dur = TimeSpan.FromMilliseconds(135);
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            _rootFrame.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease });
-            _slideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(startX, 0.0, dur) { EasingFunction = ease });
-        }
-        else
-        {
-            _rootFrame.Opacity = 1.0;
-            _slideTransform.X = 0.0;
+            // Defer animation start by one Render frame so layout + GPU BitmapCache upload complete before frame 1
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+            {
+                if (gen != _animGen || !_isShowing || !IsVisible)
+                    return;
+
+                var dur = TimeSpan.FromMilliseconds(150);
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+                var fadeIn = new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease };
+                var slideIn = new DoubleAnimation(startX, 0.0, dur) { EasingFunction = ease };
+                fadeIn.Completed += (_, _) =>
+                {
+                    if (gen == _animGen && _isShowing)
+                        _rootFrame.CacheMode = null;
+                };
+
+                _rootFrame.BeginAnimation(OpacityProperty, fadeIn);
+                _slideTransform.BeginAnimation(TranslateTransform.XProperty, slideIn);
+            });
         }
     }
 
@@ -189,18 +224,23 @@ public sealed class WorkspaceEdgePeekWindow : Window
 
         if (immediate)
         {
+            _rootFrame.CacheMode = null;
             Hide();
             return;
         }
 
-        double endX = ActiveSide == EdgePeekSide.Left ? -20 : 20;
-        var dur = TimeSpan.FromMilliseconds(115);
+        _rootFrame.CacheMode = new BitmapCache { RenderAtScale = _lastDpiScale };
+        double endX = ActiveSide == EdgePeekSide.Left ? -22 : 22;
+        var dur = TimeSpan.FromMilliseconds(120);
         var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
         var fade = new DoubleAnimation(_rootFrame.Opacity, 0.0, dur) { EasingFunction = ease };
         fade.Completed += (_, _) =>
         {
             if (gen == _animGen && !_isShowing && IsVisible)
+            {
+                _rootFrame.CacheMode = null;
                 Hide();
+            }
         };
         _rootFrame.BeginAnimation(OpacityProperty, fade);
         _slideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(_slideTransform.X, endX, dur) { EasingFunction = ease });
@@ -229,8 +269,8 @@ public sealed class WorkspaceEdgePeekWindow : Window
             return;
 
         _rootFrame.BorderBrush = _isHovering
-            ? ThemePalette.Brush(ThemePalette.WithAlpha(_lastTheme.Accent, 210))
-            : ThemePalette.Brush(ThemePalette.WithAlpha(_lastTheme.SurfaceBorder, _lastTheme.IsLight ? (byte)130 : (byte)95));
+            ? ThemePalette.Brush(ThemePalette.WithAlpha(_lastTheme.Accent, 215))
+            : Surfaces.EdgeBrush(_lastTheme);
     }
 
     private void BuildPeekContent(
@@ -382,9 +422,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
 
     private UIElement BuildEmptyViewport(double canvasW, double canvasH, int workspace, ThemePalette theme)
     {
-        var bg = ThemePalette.Brush(_backdropActive
-            ? ThemePalette.WithAlpha(theme.CanvasBg, theme.IsLight ? (byte)195 : (byte)165)
-            : theme.CanvasBg);
+        var bg = ThemePalette.Brush(ThemePalette.WithAlpha(theme.CanvasBg, theme.IsLight ? (byte)220 : (byte)205));
 
         var stack = new StackPanel
         {
@@ -434,7 +472,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
             Width = canvasW,
             Height = canvasH
         };
-        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.Linear);
         grid.Children.Add(img);
 
         // Interactive hover highlight overlay showing which window under the cursor will be focused on click
@@ -648,9 +686,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
     {
         var host = new Grid { Width = canvasW, Height = canvasH, ClipToBounds = true };
 
-        var canvasBg = ThemePalette.Brush(_backdropActive
-            ? ThemePalette.WithAlpha(theme.CanvasBg, theme.IsLight ? (byte)205 : (byte)172)
-            : theme.CanvasBg);
+        var canvasBg = ThemePalette.Brush(ThemePalette.WithAlpha(theme.CanvasBg, theme.IsLight ? (byte)225 : (byte)210));
 
         var canvas = new Canvas
         {
@@ -860,7 +896,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         };
     }
 
-    private void PositionAtMonitorEdge(MonitorState monitor, EdgePeekSide side, int cursorScreenY)
+    private void PositionAtMonitorEdge(MonitorState monitor, EdgePeekSide side, int? cursorScreenY)
     {
         if (_hwnd == IntPtr.Zero)
             _hwnd = new WindowInteropHelper(this).Handle;
@@ -871,15 +907,16 @@ public sealed class WorkspaceEdgePeekWindow : Window
         {
             int w = rect.Width;
             int h = rect.Height;
-            int marginX = (int)Math.Round(6 * scale);
-            int marginY = (int)Math.Round(12 * scale);
+            int marginX = (int)Math.Round(4 * scale);
+            int marginY = (int)Math.Round(10 * scale);
 
             int x = side == EdgePeekSide.Left
                 ? monitor.WorkArea.Left + marginX
                 : monitor.WorkArea.Right - w - marginX;
 
-            int desiredY = cursorScreenY > 0
-                ? cursorScreenY - (h / 2)
+            // Use nullable cursorScreenY (NOT > 0) because portrait/offset monitors routinely have negative Y coordinates!
+            int desiredY = cursorScreenY.HasValue
+                ? cursorScreenY.Value - (h / 2)
                 : monitor.WorkArea.Top + (monitor.WorkArea.Height - h) / 2;
 
             int minY = monitor.WorkArea.Top + marginY;
@@ -897,10 +934,17 @@ public sealed class WorkspaceEdgePeekWindow : Window
         double monLeft = monitor.WorkArea.Left / scale;
         double monRight = monitor.WorkArea.Right / scale;
         double monTop = monitor.WorkArea.Top / scale;
+        double monBottom = monitor.WorkArea.Bottom / scale;
         double monHeight = monitor.WorkArea.Height / scale;
+        double winW = ActualWidth > 0 ? ActualWidth : DesiredSize.Width;
+        double winH = ActualHeight > 0 ? ActualHeight : DesiredSize.Height;
 
-        Left = side == EdgePeekSide.Left ? monLeft + 6 : monRight - ActualWidth - 6;
-        Top = monTop + Math.Max(12, (monHeight - ActualHeight) / 2.0);
+        double desiredTop = cursorScreenY.HasValue
+            ? (cursorScreenY.Value / scale) - (winH / 2.0)
+            : monTop + (monHeight - winH) / 2.0;
+
+        Left = side == EdgePeekSide.Left ? monLeft + 4 : monRight - winW - 4;
+        Top = Math.Clamp(desiredTop, monTop + 10, Math.Max(monTop + 10, monBottom - winH - 10));
     }
 
     private void ApplyNativeStyles()

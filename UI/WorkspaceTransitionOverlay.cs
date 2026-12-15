@@ -228,6 +228,16 @@ public sealed class WorkspaceTransitionOverlay : Window
         return true;
     }
 
+    /// <summary>
+    /// Copies the already-captured outgoing WorkArea from this overlay's in-memory DC into
+    /// WorkspaceSnapshotCache without performing a second screen BitBlt.
+    /// </summary>
+    public void SaveOutgoingSnapshot(WorkspaceSnapshotCache cache, MonitorState monitor, int workspace)
+    {
+        if (_memDc != IntPtr.Zero && _cachedW > 0 && _cachedH > 0)
+            cache.CaptureFromMemoryDc(monitor.Handle, workspace, _memDc, _cachedW, _cachedH, monitor.DpiScale);
+    }
+
     public async void BeginTransitionAsync(SwitchAnimationStyle style, int durationMs, int direction)
     {
         int gen = _generation;
