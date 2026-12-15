@@ -46,6 +46,8 @@ public partial class App : System.Windows.Application
     private bool _edgePeekIsDemoPreview;
     private WorkspaceOverviewWindow? _overviewWindow;
     private SettingsWindow? _settingsWindow;
+    private bool _isShuttingDown;
+    private readonly Queue<long> _recentUiExceptionTicks = new();
 
     private ThemePalette CurrentTheme => ThemeManager.GetPalette(_config.Current.Theme);
 
@@ -64,16 +66,34 @@ public partial class App : System.Windows.Application
 
         _config = new ConfigManager();
         _edgePeekTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
-        _edgePeekTimer.Tick += (_, _) => PollEdgePeek();
+        _edgePeekTimer.Tick += (_, _) =>
+        {
+            if (_isShuttingDown) return;
+            try { PollEdgePeek(); }
+            catch (Exception ex)
+            {
+                CrashLogger.Log("PollEdgePeek", ex);
+                try { DismissEdgePeek(immediate: true); } catch { }
+            }
+        };
         _scratchpadSuppressionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        _scratchpadSuppressionTimer.Tick += (_, _) => _engine.EnforceScratchpadSuppression();
+        _scratchpadSuppressionTimer.Tick += (_, _) =>
+        {
+            if (_isShuttingDown) return;
+            try { _engine.EnforceScratchpadSuppression(); }
+            catch (Exception ex) { CrashLogger.Log("ScratchpadSuppressionTimer", ex); }
+        };
         _sessionSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
         _sessionSaveTimer.Tick += (_, _) =>
         {
             _sessionSaveTimer.Stop();
-            if (!_config.Current.SaveAndRestoreSession) return;
-            var snapshot = _engine.ExportSessionState();
-            _ = Task.Run(() => _session.Save(snapshot));
+            if (_isShuttingDown || !_config.Current.SaveAndRestoreSession) return;
+            try
+            {
+                var snapshot = _engine.ExportSessionState();
+                _ = Task.Run(() => _session.Save(snapshot));
+            }
+            catch (Exception ex) { CrashLogger.Log("SessionSaveTimer", ex); }
         };
         _session = new SessionManager();
         _journal = new HiddenWindowJournal();
@@ -90,16 +110,28 @@ public partial class App : System.Windows.Application
 
         _engine.BeforeWorkspaceSwitch += OnBeforeWorkspaceSwitch;
         _engine.WorkspaceSwitched += OnWorkspaceSwitched;
-        _engine.WorkspacesSwapped += (monHandle, wsA, wsB) => Dispatcher.BeginInvoke(() => _snapshotCache.SwapSnapshots(monHandle, wsA, wsB));
+        _engine.WorkspacesSwapped += (monHandle, wsA, wsB) => BeginInvokeOnUi(() => _snapshotCache.SwapSnapshots(monHandle, wsA, wsB));
         _engine.ScratchpadOverlaysChanged += OnScratchpadOverlaysChanged;
         _engine.ScratchpadZOrderNeedsSync += OnScratchpadZOrderNeedsSync;
         _hotkeys.DisplayChanged += OnDisplaySettingsChanged;
         SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
-        _config.ConfigChanged += cfg => Dispatcher.Invoke(() => { ApplyConfiguration(cfg); _settingsWindow?.RefreshRulesFromConfig(); });
+        _config.ConfigChanged += cfg => BeginInvokeOnUi(() => { ApplyConfiguration(cfg); _settingsWindow?.RefreshRulesFromConfig(); });
 
-        AppDomain.CurrentDomain.UnhandledException += (_, _) => _engine.RestoreAllWindows();
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => _engine.RestoreAllWindows();
-        DispatcherUnhandledException += (_, _) => _engine.RestoreAllWindows();
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            CrashLogger.Log("AppDomain.UnhandledException", args.ExceptionObject as Exception);
+            try { _engine?.RestoreAllWindows(); } catch { }
+        };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { _engine?.RestoreAllWindows(); } catch { }
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            CrashLogger.Log("TaskScheduler.UnobservedTaskException", args.Exception);
+            args.SetObserved();
+        };
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         ApplyConfiguration(_config.Current);
 
@@ -127,6 +159,74 @@ public partial class App : System.Windows.Application
 
         if (_config.Current.Updates.CheckOnStartup)
             _ = CheckForUpdatesOnStartupAsync();
+    }
+
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        CrashLogger.Log("DispatcherUnhandledException", e.Exception);
+
+        // Fatal runtime errors must terminate cleanly after restoring all hidden windows
+        if (e.Exception is OutOfMemoryException or StackOverflowException or AccessViolationException)
+        {
+            try { _engine?.RestoreAllWindows(); } catch { }
+            return;
+        }
+
+        // Circuit breaker: if a crash storm happens (8+ unhandled UI exceptions in 10s), restore windows and exit
+        long now = Environment.TickCount64;
+        while (_recentUiExceptionTicks.Count > 0 && now - _recentUiExceptionTicks.Peek() > 10_000)
+            _recentUiExceptionTicks.Dequeue();
+
+        _recentUiExceptionTicks.Enqueue(now);
+        if (_recentUiExceptionTicks.Count >= 8 || _isShuttingDown)
+        {
+            try { _engine?.RestoreAllWindows(); } catch { }
+            return;
+        }
+
+        // Recover gracefully from transient Win32/WPF exceptions so background workspace management keeps running
+        e.Handled = true;
+    }
+
+    private void InvokeOnUi(Action action)
+    {
+        if (_isShuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+
+        try
+        {
+            if (Dispatcher.CheckAccess())
+                action();
+            else
+                Dispatcher.Invoke(action);
+        }
+        catch (TaskCanceledException) { }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            CrashLogger.Log("InvokeOnUi", ex);
+        }
+    }
+
+    private void BeginInvokeOnUi(Action action)
+    {
+        if (_isShuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+
+        try
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_isShuttingDown)
+                    return;
+                try { action(); }
+                catch (Exception ex) { CrashLogger.Log("BeginInvokeOnUi", ex); }
+            });
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.Log("BeginInvokeOnUi.Schedule", ex);
+        }
     }
 
     private async Task CheckForUpdatesOnStartupAsync()
@@ -181,7 +281,7 @@ public partial class App : System.Windows.Application
 
     private void OnExternalWindowEvent(IntPtr hwnd, uint eventType)
     {
-        Dispatcher.BeginInvoke(() =>
+        BeginInvokeOnUi(() =>
         {
             var (handled, needsRetry) = _engine.HandleExternalWindowEvent(hwnd, eventType);
             if (handled)
@@ -199,13 +299,34 @@ public partial class App : System.Windows.Application
 
     private async Task RetryExternalWindowEventAsync(IntPtr hwnd, uint eventType)
     {
-        await Task.Delay(120);
-        await Dispatcher.InvokeAsync(() =>
+        try
         {
-            var (handled, _) = _engine.HandleExternalWindowEvent(hwnd, eventType);
-            if (handled)
-                ScheduleSessionSave();
-        });
+            await Task.Delay(120);
+            if (_isShuttingDown || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                return;
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_isShuttingDown)
+                    return;
+                try
+                {
+                    var (handled, _) = _engine.HandleExternalWindowEvent(hwnd, eventType);
+                    if (handled)
+                        ScheduleSessionSave();
+                }
+                catch (Exception ex)
+                {
+                    CrashLogger.Log("RetryExternalWindowEvent", ex);
+                }
+            });
+        }
+        catch (TaskCanceledException) { }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            CrashLogger.Log("RetryExternalWindowEventAsync", ex);
+        }
     }
 
     private void BindActiveAppToCurrentWorkspace()
@@ -247,7 +368,7 @@ public partial class App : System.Windows.Application
 
     private void OnDisplaySettingsChanged()
     {
-        Dispatcher.Invoke(() =>
+        InvokeOnUi(() =>
         {
             _engine.HandleDisplaySettingsChanged();
             var activeHandles = _monitors.Monitors.Select(m => m.Handle).ToHashSet();
@@ -308,9 +429,12 @@ public partial class App : System.Windows.Application
 
         _monitors.Refresh();
         var theme = CurrentTheme;
-        var enabledMonitors = _monitors.Monitors
-            .Where(m => !_engine.IsMonitorDisabled(m.Handle))
-            .ToDictionary(m => m.Handle, m => m);
+        var enabledMonitors = new Dictionary<IntPtr, MonitorState>();
+        foreach (var m in _monitors.Monitors)
+        {
+            if (!_engine.IsMonitorDisabled(m.Handle))
+                enabledMonitors[m.Handle] = m;
+        }
 
         foreach (var stale in _barsByMonitor.Keys.Where(h => !enabledMonitors.ContainsKey(h)).ToList())
         {
@@ -362,7 +486,7 @@ public partial class App : System.Windows.Application
 
     private void OnBeforeWorkspaceSwitch(MonitorState monitor, int fromWs, int toWs)
     {
-        Dispatcher.Invoke(() =>
+        InvokeOnUi(() =>
         {
             DismissEdgePeek(immediate: true);
 
@@ -405,7 +529,7 @@ public partial class App : System.Windows.Application
 
     private void OnWorkspaceSwitched(MonitorState monitor, int activeWs, int totalWs, WorkspaceMode mode)
     {
-        Dispatcher.Invoke(() =>
+        InvokeOnUi(() =>
         {
             var theme = CurrentTheme;
 
@@ -1038,17 +1162,21 @@ public partial class App : System.Windows.Application
 
     private void EnsureEdgePeekWindow()
     {
-        _edgePeekWindow ??= new WorkspaceEdgePeekWindow((monHandle, ws, focusHwnd) =>
+        if (_edgePeekWindow is null || _edgePeekWindow.IsClosed)
         {
-            _edgePeekCooldownUntilTick = Environment.TickCount64 + 650;
-            _edgePeekRequireLeaveEdge = true;
-            _edgeHoverMonitor = IntPtr.Zero;
-            _edgeHoverSide = null;
-            if (focusHwnd != IntPtr.Zero)
-                _engine.SwitchWorkspaceAndFocusWindow(monHandle, ws, focusHwnd);
-            else
-                _engine.SwitchWorkspaceOnMonitor(monHandle, ws);
-        });
+            _edgePeekWindow = new WorkspaceEdgePeekWindow((monHandle, ws, focusHwnd) =>
+            {
+                _edgePeekCooldownUntilTick = Environment.TickCount64 + 650;
+                _edgePeekRequireLeaveEdge = true;
+                _edgeHoverMonitor = IntPtr.Zero;
+                _edgeHoverSide = null;
+                if (focusHwnd != IntPtr.Zero)
+                    _engine.SwitchWorkspaceAndFocusWindow(monHandle, ws, focusHwnd);
+                else
+                    _engine.SwitchWorkspaceOnMonitor(monHandle, ws);
+            });
+            _edgePeekWindow.Closed += (_, _) => _edgePeekWindow = null;
+        }
     }
 
     private void PreviewEdgePeekFromSettings(
@@ -1130,7 +1258,7 @@ public partial class App : System.Windows.Application
         {
             if (_overviewWindow is { IsVisible: true })
             {
-                _overviewWindow.Close();
+                _overviewWindow.SafeClose();
                 _overviewWindow = null;
                 return;
             }
@@ -1322,6 +1450,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _isShuttingDown = true;
         SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
         if (_config is not null && _engine is not null)
         {
@@ -1348,7 +1477,7 @@ public partial class App : System.Windows.Application
             dim.Close();
         foreach (var toast in _scratchpadToastsByMonitor.Values)
             toast.Close();
-        _overviewWindow?.Close();
+        _overviewWindow?.SafeClose();
         _settingsWindow?.Close();
         if (_trayIcon is not null)
         {

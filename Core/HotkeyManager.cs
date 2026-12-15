@@ -42,14 +42,21 @@ public sealed class HotkeyManager : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == NativeMethods.WM_HOTKEY && _callbacks.TryGetValue(wParam.ToInt32(), out var action))
+        try
         {
-            action();
-            handled = true;
+            if (msg == NativeMethods.WM_HOTKEY && _callbacks.TryGetValue(wParam.ToInt32(), out var action))
+            {
+                handled = true;
+                action();
+            }
+            else if (msg == NativeMethods.WM_DISPLAYCHANGE)
+            {
+                DisplayChanged?.Invoke();
+            }
         }
-        else if (msg == NativeMethods.WM_DISPLAYCHANGE)
+        catch (Exception ex)
         {
-            DisplayChanged?.Invoke();
+            CrashLogger.Log("HotkeyManager.WndProc", ex);
         }
         return IntPtr.Zero;
     }

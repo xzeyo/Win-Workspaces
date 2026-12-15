@@ -355,6 +355,8 @@ public sealed class WorkspaceTransitionOverlay : Window
         ResetTransforms();
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : Height;
+        if (double.IsNaN(w) || double.IsInfinity(w) || w <= 0) w = 1;
+        if (double.IsNaN(h) || double.IsInfinity(h) || h <= 0) h = 1;
 
         _incomingImage.Clip = null;
         _incomingImage.Visibility = Visibility.Visible;
@@ -396,51 +398,65 @@ public sealed class WorkspaceTransitionOverlay : Window
         if (_phase == AnimPhase.Idle)
             return;
 
-        TimeSpan renderTime = e is RenderingEventArgs re ? re.RenderingTime : TimeSpan.Zero;
-
-        // Deduplicate WPF's multiple-fire-per-VSync behavior
-        if (renderTime != TimeSpan.Zero && renderTime == _lastRenderTime)
-            return;
-        _lastRenderTime = renderTime;
-
-        if (_phase == AnimPhase.WarmupFrame)
+        try
         {
-            // Texture upload completed on this tick; start VSync-locked clock from here
-            _startRenderTime = renderTime;
-            _startTimestamp = Stopwatch.GetTimestamp();
-            _phase = AnimPhase.Running;
-            return;
-        }
+            TimeSpan renderTime = e is RenderingEventArgs re ? re.RenderingTime : TimeSpan.Zero;
 
-        if (_phase == AnimPhase.FinishPendingHide)
-        {
-            StopAnimation();
-            Hide();
-            return;
-        }
+            // Deduplicate WPF's multiple-fire-per-VSync behavior
+            if (renderTime != TimeSpan.Zero && renderTime == _lastRenderTime)
+                return;
+            _lastRenderTime = renderTime;
 
-        double elapsedMs;
-        if (renderTime != TimeSpan.Zero && _startRenderTime != TimeSpan.Zero)
-        {
-            elapsedMs = (renderTime - _startRenderTime).TotalMilliseconds;
-            if (elapsedMs < 0)
+            if (_phase == AnimPhase.WarmupFrame)
+            {
+                // Texture upload completed on this tick; start VSync-locked clock from here
+                _startRenderTime = renderTime;
+                _startTimestamp = Stopwatch.GetTimestamp();
+                _phase = AnimPhase.Running;
+                return;
+            }
+
+            if (_phase == AnimPhase.FinishPendingHide)
+            {
+                StopAnimation();
+                Hide();
+                return;
+            }
+
+            double elapsedMs;
+            if (renderTime != TimeSpan.Zero && _startRenderTime != TimeSpan.Zero)
+            {
+                elapsedMs = (renderTime - _startRenderTime).TotalMilliseconds;
+                if (elapsedMs < 0)
+                    elapsedMs = (Stopwatch.GetTimestamp() - _startTimestamp) * 1000.0 / Stopwatch.Frequency;
+            }
+            else
+            {
                 elapsedMs = (Stopwatch.GetTimestamp() - _startTimestamp) * 1000.0 / Stopwatch.Frequency;
+            }
+
+            double t = Math.Clamp(elapsedMs / Math.Max(1.0, _durationMs), 0.0, 1.0);
+            double w = ActualWidth > 0 ? ActualWidth : Width;
+            double h = ActualHeight > 0 ? ActualHeight : Height;
+            if (double.IsNaN(w) || double.IsInfinity(w) || w <= 0 ||
+                double.IsNaN(h) || double.IsInfinity(h) || h <= 0)
+            {
+                Cancel();
+                return;
+            }
+
+            ApplyFrame(t, w, h);
+
+            if (t >= 1.0)
+            {
+                // Present the exact resting frame (t = 1.0) for 1 VSync before hiding the overlay
+                _phase = AnimPhase.FinishPendingHide;
+            }
         }
-        else
+        catch (Exception ex)
         {
-            elapsedMs = (Stopwatch.GetTimestamp() - _startTimestamp) * 1000.0 / Stopwatch.Frequency;
-        }
-
-        double t = Math.Clamp(elapsedMs / _durationMs, 0.0, 1.0);
-        double w = ActualWidth > 0 ? ActualWidth : Width;
-        double h = ActualHeight > 0 ? ActualHeight : Height;
-
-        ApplyFrame(t, w, h);
-
-        if (t >= 1.0)
-        {
-            // Present the exact resting frame (t = 1.0) for 1 VSync before hiding the overlay
-            _phase = AnimPhase.FinishPendingHide;
+            CrashLogger.Log("WorkspaceTransitionOverlay.OnRenderFrame", ex);
+            Cancel();
         }
     }
 

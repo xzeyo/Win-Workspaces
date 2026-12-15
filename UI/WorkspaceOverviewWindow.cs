@@ -55,6 +55,7 @@ public sealed class WorkspaceOverviewWindow : Window
     private Border? _pressedTile;
     private Point _pressPoint;
     private bool _isDragging;
+    private bool _isClosing;
     private Border? _dragGhost;
     private int? _dropTargetWs;
 
@@ -107,7 +108,7 @@ public sealed class WorkspaceOverviewWindow : Window
                     e.Handled = true;
                     return;
                 }
-                Close();
+                SafeClose();
                 return;
             }
 
@@ -123,16 +124,17 @@ public sealed class WorkspaceOverviewWindow : Window
 
             if (num >= 1 && num <= _workspaceCount)
             {
-                Close();
+                SafeClose();
                 _onSelectWorkspace(num);
             }
         };
 
+        Closing += (_, _) => _isClosing = true;
+
         Deactivated += (_, _) =>
         {
             CancelDrag();
-            if (IsVisible)
-                Close();
+            SafeClose();
         };
 
         _layoutPresenter = new ContentPresenter();
@@ -277,7 +279,7 @@ public sealed class WorkspaceOverviewWindow : Window
         }
 
         // Plain click on a window tile: switch to its workspace and focus that window
-        Close();
+        SafeClose();
         if (_onSelectWindow is not null)
             _onSelectWindow(win.Handle, sourceWs);
         else
@@ -466,8 +468,8 @@ public sealed class WorkspaceOverviewWindow : Window
             previewW = previewH * aspect;
         }
 
-        previewW = Math.Clamp(previewW, 96, maxPreviewW);
-        previewH = Math.Clamp(previewH, 82, maxPreviewH);
+        previewW = Math.Clamp(previewW, Math.Min(96, maxPreviewW), Math.Max(96, maxPreviewW));
+        previewH = Math.Clamp(previewH, Math.Min(82, maxPreviewH), Math.Max(82, maxPreviewH));
 
         var hairlineBrush = ThemePalette.Brush(ThemePalette.WithAlpha(_theme.TextPrimary, _theme.IsLight ? (byte)24 : (byte)22));
         var cardIdleBg = ThemePalette.Brush(_backdropActive
@@ -814,7 +816,7 @@ public sealed class WorkspaceOverviewWindow : Window
                 if (_isDragging || _pressedWindow is not null)
                     return;
 
-                Close();
+                SafeClose();
                 _onSelectWorkspace(wsIndex);
             };
             card.MouseRightButtonUp += (_, e) =>
@@ -848,5 +850,21 @@ public sealed class WorkspaceOverviewWindow : Window
         };
         root.Children.Add(scroller);
         return root;
+    }
+
+    public void SafeClose()
+    {
+        if (_isClosing)
+            return;
+
+        _isClosing = true;
+        try
+        {
+            Close();
+        }
+        catch (InvalidOperationException)
+        {
+            // Already closing or closed
+        }
     }
 }

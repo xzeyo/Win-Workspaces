@@ -907,7 +907,7 @@ public sealed class SettingsWindow : Window
         _openReleaseBtn.Click += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(_latestUpdateInfo?.HtmlUrl))
-                Process.Start(new ProcessStartInfo { FileName = _latestUpdateInfo.HtmlUrl, UseShellExecute = true });
+                try { Process.Start(new ProcessStartInfo { FileName = _latestUpdateInfo.HtmlUrl, UseShellExecute = true }); } catch (Exception ex) { CrashLogger.Log("OpenRelease", ex); }
         };
         _secondaryButtons.Add(_openReleaseBtn);
 
@@ -1272,7 +1272,7 @@ public sealed class SettingsWindow : Window
         openConfigBtn.Margin = new Thickness(0, 2, 8, 2);
         openConfigBtn.Click += (_, _) =>
         {
-            Process.Start(new ProcessStartInfo { FileName = _configManager.ConfigPath, UseShellExecute = true });
+            try { Process.Start(new ProcessStartInfo { FileName = _configManager.ConfigPath, UseShellExecute = true }); } catch (Exception ex) { CrashLogger.Log("OpenConfig", ex); }
         };
         _secondaryButtons.Add(openConfigBtn);
 
@@ -3938,25 +3938,29 @@ public sealed class SettingsWindow : Window
             var text = InternalChildren[0];
             var ctrl = InternalChildren[1];
 
-            bool infiniteW = double.IsInfinity(availableSize.Width);
-            double availW = infiniteW ? 640.0 : availableSize.Width;
+            bool infiniteW = double.IsInfinity(availableSize.Width) || double.IsNaN(availableSize.Width);
+            double availW = infiniteW ? 640.0 : Math.Max(0.0, availableSize.Width);
 
             ctrl.Measure(new Size(availW, double.PositiveInfinity));
-            double ctrlW = ctrl.DesiredSize.Width;
+            double ctrlW = double.IsNaN(ctrl.DesiredSize.Width) ? 0.0 : Math.Max(0.0, ctrl.DesiredSize.Width);
+            double ctrlH = double.IsNaN(ctrl.DesiredSize.Height) ? 0.0 : Math.Max(0.0, ctrl.DesiredSize.Height);
             bool stack = !infiniteW && (availW - ctrlW - horizontalGap) < minTextWidth;
 
             if (!stack)
             {
-                double textAvailW = Math.Max(0, availW - ctrlW - horizontalGap);
+                double textAvailW = Math.Max(0.0, availW - ctrlW - horizontalGap);
                 text.Measure(new Size(textAvailW, double.PositiveInfinity));
-                double w = infiniteW ? text.DesiredSize.Width + horizontalGap + ctrlW : availW;
-                double h = Math.Max(text.DesiredSize.Height, ctrl.DesiredSize.Height);
-                return new Size(w, h);
+                double textW = double.IsNaN(text.DesiredSize.Width) ? 0.0 : Math.Max(0.0, text.DesiredSize.Width);
+                double textH = double.IsNaN(text.DesiredSize.Height) ? 0.0 : Math.Max(0.0, text.DesiredSize.Height);
+                double w = infiniteW ? textW + horizontalGap + ctrlW : availW;
+                double h = Math.Max(textH, ctrlH);
+                return new Size(Math.Max(0.0, w), Math.Max(0.0, h));
             }
 
             text.Measure(new Size(availW, double.PositiveInfinity));
-            double stackedH = text.DesiredSize.Height + verticalGap + ctrl.DesiredSize.Height;
-            return new Size(availW, stackedH);
+            double sTextH = double.IsNaN(text.DesiredSize.Height) ? 0.0 : Math.Max(0.0, text.DesiredSize.Height);
+            double stackedH = sTextH + verticalGap + ctrlH;
+            return new Size(Math.Max(0.0, availW), Math.Max(0.0, stackedH));
         }
 
         protected override Size ArrangeOverride(Size finalSize)
@@ -3973,26 +3977,25 @@ public sealed class SettingsWindow : Window
             var text = InternalChildren[0];
             var ctrl = InternalChildren[1];
 
-            double w = finalSize.Width;
-            double ctrlW = Math.Min(ctrl.DesiredSize.Width, w);
+            double w = double.IsNaN(finalSize.Width) ? 0.0 : Math.Max(0.0, finalSize.Width);
+            double totalH = double.IsNaN(finalSize.Height) ? 0.0 : Math.Max(0.0, finalSize.Height);
+            double rawCtrlW = double.IsNaN(ctrl.DesiredSize.Width) ? 0.0 : Math.Max(0.0, ctrl.DesiredSize.Width);
+            double ctrlW = Math.Clamp(rawCtrlW, 0.0, w);
+            double textH = double.IsNaN(text.DesiredSize.Height) ? 0.0 : Math.Max(0.0, text.DesiredSize.Height);
+            double ctrlH = double.IsNaN(ctrl.DesiredSize.Height) ? 0.0 : Math.Max(0.0, ctrl.DesiredSize.Height);
             bool stack = (w - ctrlW - horizontalGap) < minTextWidth;
 
             if (!stack)
             {
-                double textW = Math.Max(0, w - ctrlW - horizontalGap);
-                double textH = text.DesiredSize.Height;
-                double ctrlH = ctrl.DesiredSize.Height;
-                double textY = Math.Max(0, (finalSize.Height - textH) / 2.0);
-                double ctrlY = Math.Max(0, (finalSize.Height - ctrlH) / 2.0);
+                double textW = Math.Max(0.0, w - ctrlW - horizontalGap);
+                double textY = Math.Max(0.0, (totalH - textH) / 2.0);
+                double ctrlY = Math.Max(0.0, (totalH - ctrlH) / 2.0);
 
                 text.Arrange(new Rect(0, textY, textW, textH));
-                ctrl.Arrange(new Rect(Math.Max(0, w - ctrlW), ctrlY, ctrlW, ctrlH));
+                ctrl.Arrange(new Rect(Math.Max(0.0, w - ctrlW), ctrlY, ctrlW, ctrlH));
             }
             else
             {
-                double textH = text.DesiredSize.Height;
-                double ctrlH = ctrl.DesiredSize.Height;
-
                 text.Arrange(new Rect(0, 0, w, textH));
                 ctrl.Arrange(new Rect(0, textH + verticalGap, ctrlW, ctrlH));
             }

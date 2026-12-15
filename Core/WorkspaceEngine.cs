@@ -230,7 +230,7 @@ public sealed class WorkspaceEngine
         CaptureVisibleWindows();
         PruneClosedWindows();
 
-        var monByDevice = _monitors.Monitors.ToDictionary(m => m.DeviceName, m => m, StringComparer.OrdinalIgnoreCase);
+        var monByDevice = BuildMonitorDeviceMap();
 
         foreach (var (hwnd, state) in _windowMap.ToList())
         {
@@ -1137,7 +1137,7 @@ public sealed class WorkspaceEngine
 
         SyncMonitors();
 
-        var monByDevice = _monitors.Monitors.ToDictionary(m => m.DeviceName, m => m, StringComparer.OrdinalIgnoreCase);
+        var monByDevice = BuildMonitorDeviceMap();
 
         foreach (var (deviceName, activeWs) in session.ActiveWorkspaceByMonitor)
         {
@@ -1362,15 +1362,33 @@ public sealed class WorkspaceEngine
         return false;
     }
 
+    private Dictionary<string, MonitorState> BuildMonitorDeviceMap()
+    {
+        var map = new Dictionary<string, MonitorState>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mon in _monitors.Monitors)
+        {
+            if (!string.IsNullOrWhiteSpace(mon.DeviceName))
+                map[mon.DeviceName] = mon;
+        }
+        return map;
+    }
+
     private static void MoveWindowIntoMonitorWorkArea(IntPtr hwnd, MonitorState target)
     {
         if (!NativeMethods.GetWindowRect(hwnd, out var rect))
             return;
 
-        int w = Math.Clamp(rect.Width, 200, target.WorkArea.Width);
-        int h = Math.Clamp(rect.Height, 150, target.WorkArea.Height);
-        int x = target.WorkArea.Left + (target.WorkArea.Width - w) / 2;
-        int y = target.WorkArea.Top + (target.WorkArea.Height - h) / 2;
+        int availW = target.WorkArea.Width;
+        int availH = target.WorkArea.Height;
+        if (availW <= 0 || availH <= 0)
+            return;
+
+        int minW = Math.Min(200, availW);
+        int minH = Math.Min(150, availH);
+        int w = Math.Clamp(rect.Width, minW, availW);
+        int h = Math.Clamp(rect.Height, minH, availH);
+        int x = target.WorkArea.Left + (availW - w) / 2;
+        int y = target.WorkArea.Top + (availH - h) / 2;
 
         NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
     }

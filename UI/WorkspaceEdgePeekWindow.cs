@@ -29,9 +29,12 @@ public sealed class WorkspaceEdgePeekWindow : Window
     private readonly Action<IntPtr, int, IntPtr> _onShiftToWorkspace;
 
     private IntPtr _hwnd;
+    private HwndSource? _hwndSource;
+    private HwndSourceHook? _hwndHook;
     private double _lastDpiScale = 1.0;
     private bool _isHovering;
     private bool _isShowing;
+    private bool _isClosed;
     private int _animGen;
     private ThemePalette? _lastTheme;
     private TextBlock? _shiftChipText;
@@ -40,7 +43,8 @@ public sealed class WorkspaceEdgePeekWindow : Window
     public IntPtr MonitorHandle { get; private set; }
     public EdgePeekSide ActiveSide { get; private set; }
     public int TargetWorkspace { get; private set; }
-    public bool IsPeeking => IsVisible && _isShowing;
+    public bool IsClosed => _isClosed;
+    public bool IsPeeking => !_isClosed && IsVisible && _isShowing;
 
     public WorkspaceEdgePeekWindow(Action<IntPtr, int, IntPtr> onShiftToWorkspace)
     {
@@ -126,6 +130,9 @@ public sealed class WorkspaceEdgePeekWindow : Window
         int? cursorScreenY,
         bool isPreviewDemo = false)
     {
+        if (_isClosed)
+            return;
+
         _animGen++;
         int gen = _animGen;
         bool wasVisible = IsVisible && _isShowing && MonitorHandle == data.Monitor.Handle && ActiveSide == side;
@@ -189,7 +196,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
             // Defer animation start by one Render frame so layout + GPU BitmapCache upload complete before frame 1
             Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
             {
-                if (gen != _animGen || !_isShowing || !IsVisible)
+                if (_isClosed || gen != _animGen || !_isShowing || !IsVisible)
                     return;
 
                 var dur = TimeSpan.FromMilliseconds(150);
@@ -216,7 +223,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         _isShowing = false;
         _isHovering = false;
 
-        if (!IsVisible)
+        if (_isClosed || !IsVisible)
             return;
 
         _rootFrame.BeginAnimation(OpacityProperty, null);
@@ -236,7 +243,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         var fade = new DoubleAnimation(_rootFrame.Opacity, 0.0, dur) { EasingFunction = ease };
         fade.Completed += (_, _) =>
         {
-            if (gen == _animGen && !_isShowing && IsVisible)
+            if (!_isClosed && gen == _animGen && !_isShowing && IsVisible)
             {
                 _rootFrame.CacheMode = null;
                 Hide();
@@ -534,24 +541,47 @@ public sealed class WorkspaceEdgePeekWindow : Window
 
         hitOverlayCanvas.MouseMove += (_, e) =>
         {
-            var pt = e.GetPosition(hitOverlayCanvas);
-            var hit = HitTestWindowAt(pt);
-            if (hit is not null)
+            try
             {
-                double x = Math.Clamp((hit.Bounds.Left - workLeft) / workW * canvasW, 0, canvasW - 8);
-                double y = Math.Clamp((hit.Bounds.Top - workTop) / workH * canvasH, 0, canvasH - 8);
-                double w = Math.Clamp(hit.Bounds.Width / workW * canvasW, 12, canvasW - x);
-                double h = Math.Clamp(hit.Bounds.Height / workH * canvasH, 12, canvasH - y);
+                var pt = e.GetPosition(hitOverlayCanvas);
+                var hit = HitTestWindowAt(pt);
+                if (hit is not null && canvasW > 1 && canvasH > 1)
+                {
+                    double rawLeft = (hit.Bounds.Left - workLeft) / workW * canvasW;
+                    double rawTop = (hit.Bounds.Top - workTop) / workH * canvasH;
+                    double rawRight = (hit.Bounds.Right - workLeft) / workW * canvasW;
+                    double rawBottom = (hit.Bounds.Bottom - workTop) / workH * canvasH;
 
-                Canvas.SetLeft(hoverHighlight, x);
-                Canvas.SetTop(hoverHighlight, y);
-                hoverHighlight.Width = w;
-                hoverHighlight.Height = h;
-                hoverHighlight.Visibility = Visibility.Visible;
-                SetHoveredAppLabel(FormatFriendlyAppName(hit.ProcessName, hit.Title));
+                    double minBoxW = Math.Min(12.0, canvasW);
+                    double minBoxH = Math.Min(12.0, canvasH);
+
+                    double x = Math.Clamp(rawLeft, 0.0, Math.Max(0.0, canvasW - minBoxW));
+                    double y = Math.Clamp(rawTop, 0.0, Math.Max(0.0, canvasH - minBoxH));
+                    double maxW = Math.Max(minBoxW, canvasW - x);
+                    double maxH = Math.Max(minBoxH, canvasH - y);
+
+                    double clippedW = rawRight - Math.Max(0.0, rawLeft);
+                    double clippedH = rawBottom - Math.Max(0.0, rawTop);
+
+                    double w = Math.Clamp(clippedW, minBoxW, maxW);
+                    double h = Math.Clamp(clippedH, minBoxH, maxH);
+
+                    Canvas.SetLeft(hoverHighlight, x);
+                    Canvas.SetTop(hoverHighlight, y);
+                    hoverHighlight.Width = w;
+                    hoverHighlight.Height = h;
+                    hoverHighlight.Visibility = Visibility.Visible;
+                    SetHoveredAppLabel(FormatFriendlyAppName(hit.ProcessName, hit.Title));
+                }
+                else
+                {
+                    hoverHighlight.Visibility = Visibility.Collapsed;
+                    SetHoveredAppLabel(null);
+                }
             }
-            else
+            catch (Exception ex)
             {
+                CrashLogger.Log("WorkspaceEdgePeekWindow.MouseMove", ex);
                 hoverHighlight.Visibility = Visibility.Collapsed;
                 SetHoveredAppLabel(null);
             }
@@ -969,7 +999,8 @@ public sealed class WorkspaceEdgePeekWindow : Window
 
         if (HwndSource.FromHwnd(_hwnd) is { } src)
         {
-            src.AddHook((IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+            _hwndSource = src;
+            _hwndHook = (IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
             {
                 if (msg == NativeMethods.WM_MOUSEACTIVATE)
                 {
@@ -977,7 +1008,8 @@ public sealed class WorkspaceEdgePeekWindow : Window
                     return (IntPtr)NativeMethods.MA_NOACTIVATE;
                 }
                 return IntPtr.Zero;
-            });
+            };
+            src.AddHook(_hwndHook);
         }
 
         try
@@ -992,5 +1024,23 @@ public sealed class WorkspaceEdgePeekWindow : Window
                 NativeMethods.SetWindowDisplayAffinity(_hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
         }
         catch { }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _isClosed = true;
+        _isShowing = false;
+        _animGen++;
+        _rootFrame.BeginAnimation(OpacityProperty, null);
+        _slideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        _rootFrame.CacheMode = null;
+
+        if (_hwndSource is not null && _hwndHook is not null)
+        {
+            try { _hwndSource.RemoveHook(_hwndHook); } catch { }
+            _hwndHook = null;
+            _hwndSource = null;
+        }
+        base.OnClosed(e);
     }
 }
