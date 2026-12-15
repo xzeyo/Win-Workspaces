@@ -1028,13 +1028,16 @@ public partial class App : System.Windows.Application
 
     private void EnsureEdgePeekWindow()
     {
-        _edgePeekWindow ??= new WorkspaceEdgePeekWindow((monHandle, ws) =>
+        _edgePeekWindow ??= new WorkspaceEdgePeekWindow((monHandle, ws, focusHwnd) =>
         {
             _edgePeekCooldownUntilTick = Environment.TickCount64 + 650;
             _edgePeekRequireLeaveEdge = true;
             _edgeHoverMonitor = IntPtr.Zero;
             _edgeHoverSide = null;
-            _engine.SwitchWorkspaceOnMonitor(monHandle, ws);
+            if (focusHwnd != IntPtr.Zero)
+                _engine.SwitchWorkspaceAndFocusWindow(monHandle, ws, focusHwnd);
+            else
+                _engine.SwitchWorkspaceOnMonitor(monHandle, ws);
         });
     }
 

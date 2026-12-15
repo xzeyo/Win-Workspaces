@@ -12,19 +12,20 @@ namespace Workspaces.UI;
 
 /// <summary>
 /// Large, edge-anchored workspace peek drawer that slides smoothly out from the left or right side
-/// of a monitor after hovering at the screen edge. Clicking anywhere on the preview immediately
-/// shifts to that adjacent workspace.
+/// of a monitor after hovering at the screen edge. Clicking an app inside the preview shifts to that
+/// workspace AND focuses that exact window; clicking empty space or the header shifts normally.
 /// Supports two distinct preview styles:
-/// - StatePreview: crisp live-captured screenshot of the adjacent workspace peeking over at big scale.
+/// - StatePreview: live-captured screenshot of the adjacent workspace with interactive per-app hover
+///   highlight & click-to-focus hit-testing plus clickable app chips along the bottom.
 /// - Privacy: large near-actual-scale layout blueprint showing exact window geometry, app icons,
-///   and app names only (never exposing sensitive window titles or screen contents).
+///   and app names only (never exposing sensitive window titles or screen contents), with click-to-focus.
 /// </summary>
 public sealed class WorkspaceEdgePeekWindow : Window
 {
     private readonly Border _rootFrame;
     private readonly StackPanel _contentStack;
     private readonly TranslateTransform _slideTransform;
-    private readonly Action<IntPtr, int> _onShiftToWorkspace;
+    private readonly Action<IntPtr, int, IntPtr> _onShiftToWorkspace;
 
     private IntPtr _hwnd;
     private bool _backdropActive;
@@ -32,13 +33,15 @@ public sealed class WorkspaceEdgePeekWindow : Window
     private bool _isShowing;
     private int _animGen;
     private ThemePalette? _lastTheme;
+    private TextBlock? _shiftChipText;
+    private string _defaultShiftText = "Click to shift";
 
     public IntPtr MonitorHandle { get; private set; }
     public EdgePeekSide ActiveSide { get; private set; }
     public int TargetWorkspace { get; private set; }
     public bool IsPeeking => IsVisible && _isShowing;
 
-    public WorkspaceEdgePeekWindow(Action<IntPtr, int> onShiftToWorkspace)
+    public WorkspaceEdgePeekWindow(Action<IntPtr, int, IntPtr> onShiftToWorkspace)
     {
         _onShiftToWorkspace = onShiftToWorkspace;
 
@@ -75,22 +78,38 @@ public sealed class WorkspaceEdgePeekWindow : Window
         _rootFrame.MouseLeave += (_, _) =>
         {
             _isHovering = false;
+            SetHoveredAppLabel(null);
             UpdateHoverBorder();
         };
         _rootFrame.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            if (MonitorHandle != IntPtr.Zero && TargetWorkspace >= 1)
-            {
-                IntPtr mon = MonitorHandle;
-                int ws = TargetWorkspace;
-                HidePeek(immediate: true);
-                _onShiftToWorkspace(mon, ws);
-            }
+            TriggerShift(IntPtr.Zero);
         };
 
         Content = _rootFrame;
         SourceInitialized += (_, _) => ApplyNativeStyles();
+    }
+
+    private void TriggerShift(IntPtr focusHwnd)
+    {
+        if (MonitorHandle == IntPtr.Zero || TargetWorkspace < 1)
+            return;
+
+        IntPtr mon = MonitorHandle;
+        int ws = TargetWorkspace;
+        HidePeek(immediate: true);
+        _onShiftToWorkspace(mon, ws, focusHwnd);
+    }
+
+    private void SetHoveredAppLabel(string? appName)
+    {
+        if (_shiftChipText is null)
+            return;
+
+        _shiftChipText.Text = string.IsNullOrWhiteSpace(appName)
+            ? _defaultShiftText
+            : $"Focus {appName}";
     }
 
     public void ShowPeek(
@@ -111,6 +130,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         ActiveSide = side;
         TargetWorkspace = data.Workspace;
         _lastTheme = theme;
+        _defaultShiftText = isPreviewDemo ? "Preview · Click to shift" : "Click to shift";
 
         _rootFrame.BeginAnimation(OpacityProperty, null);
         _slideTransform.BeginAnimation(TranslateTransform.XProperty, null);
@@ -118,7 +138,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         if (_hwnd != IntPtr.Zero)
             _backdropActive = WindowBackdropHelper.Apply(_hwnd, this, theme, backdrop, windowOpacity, isAlwaysInactive: true);
 
-        BuildPeekContent(data, side, cachedSnapshot, peekCfg, theme, isPreviewDemo);
+        BuildPeekContent(data, side, cachedSnapshot, peekCfg, theme);
         UpdateHoverBorder();
 
         SizeToContent = SizeToContent.Manual;
@@ -218,8 +238,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         EdgePeekSide side,
         BitmapSource? cachedSnapshot,
         EdgePeekConfig peekCfg,
-        ThemePalette theme,
-        bool isPreviewDemo)
+        ThemePalette theme)
     {
         _contentStack.Children.Clear();
 
@@ -228,7 +247,6 @@ public sealed class WorkspaceEdgePeekWindow : Window
         double workH = Math.Max(1, data.Monitor.WorkArea.Height / scale);
         double aspect = workW / workH;
 
-        // Compute large, near-actual-scale viewport sized by PeekWidthPercent and safely bounded on vertical/ultrawide monitors
         double targetPct = Math.Clamp(peekCfg.PeekWidthPercent, 25, 60) / 100.0;
         double maxCanvasW = Math.Max(260, workW * targetPct - 26);
         double maxCanvasH = Math.Max(220, workH * 0.76 - 84);
@@ -312,18 +330,22 @@ public sealed class WorkspaceEdgePeekWindow : Window
             }
         };
 
+        _shiftChipText = new TextBlock
+        {
+            Text = _defaultShiftText,
+            Foreground = ThemePalette.Brush(theme.Accent),
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            MaxWidth = 155,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
         var shiftChip = new Border
         {
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(8, 2.5, 8, 2.5),
             Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, 36)),
-            Child = new TextBlock
-            {
-                Text = isPreviewDemo ? "Preview · Click to shift" : "Click to shift",
-                Foreground = ThemePalette.Brush(theme.Accent),
-                FontSize = 10.5,
-                FontWeight = FontWeights.SemiBold
-            }
+            Child = _shiftChipText
         };
 
         rightHeader.Children.Add(modeBadge);
@@ -339,7 +361,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         }
         else if (useStateScreenshot && cachedSnapshot is not null)
         {
-            viewportChild = BuildScreenshotViewport(canvasW, canvasH, cachedSnapshot, data.Windows, theme);
+            viewportChild = BuildScreenshotViewport(canvasW, canvasH, cachedSnapshot, data, theme);
         }
         else
         {
@@ -400,7 +422,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
         double canvasW,
         double canvasH,
         BitmapSource snapshot,
-        List<WindowSnapshot> windows,
+        SingleWorkspacePreviewData data,
         ThemePalette theme)
     {
         var grid = new Grid { Width = canvasW, Height = canvasH, ClipToBounds = true };
@@ -408,14 +430,99 @@ public sealed class WorkspaceEdgePeekWindow : Window
         var img = new Image
         {
             Source = snapshot,
-            Stretch = Stretch.UniformToFill,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
+            Stretch = Stretch.Fill,
+            Width = canvasW,
+            Height = canvasH
         };
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
         grid.Children.Add(img);
 
-        // Subtle floating app chip bar along bottom so all apps on this workspace are scannable at a glance
+        // Interactive hover highlight overlay showing which window under the cursor will be focused on click
+        var hitOverlayCanvas = new Canvas
+        {
+            Width = canvasW,
+            Height = canvasH,
+            Background = Brushes.Transparent,
+            IsHitTestVisible = true,
+            ClipToBounds = true
+        };
+
+        var hoverHighlight = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(2),
+            BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, 230)),
+            Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, 32)),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed
+        };
+        hitOverlayCanvas.Children.Add(hoverHighlight);
+
+        double workLeft = data.Monitor.WorkArea.Left;
+        double workTop = data.Monitor.WorkArea.Top;
+        double workW = Math.Max(1, data.Monitor.WorkArea.Width);
+        double workH = Math.Max(1, data.Monitor.WorkArea.Height);
+
+        WindowSnapshot? HitTestWindowAt(Point canvasPt)
+        {
+            double relX = Math.Clamp(canvasPt.X / canvasW, 0.0, 1.0);
+            double relY = Math.Clamp(canvasPt.Y / canvasH, 0.0, 1.0);
+            int screenX = (int)Math.Round(workLeft + relX * workW);
+            int screenY = (int)Math.Round(workTop + relY * workH);
+
+            // data.Windows is sorted front-to-back in Z-order
+            foreach (var win in data.Windows)
+            {
+                if (screenX >= win.Bounds.Left && screenX <= win.Bounds.Right &&
+                    screenY >= win.Bounds.Top && screenY <= win.Bounds.Bottom)
+                {
+                    return win;
+                }
+            }
+            return null;
+        }
+
+        hitOverlayCanvas.MouseMove += (_, e) =>
+        {
+            var pt = e.GetPosition(hitOverlayCanvas);
+            var hit = HitTestWindowAt(pt);
+            if (hit is not null)
+            {
+                double x = Math.Clamp((hit.Bounds.Left - workLeft) / workW * canvasW, 0, canvasW - 8);
+                double y = Math.Clamp((hit.Bounds.Top - workTop) / workH * canvasH, 0, canvasH - 8);
+                double w = Math.Clamp(hit.Bounds.Width / workW * canvasW, 12, canvasW - x);
+                double h = Math.Clamp(hit.Bounds.Height / workH * canvasH, 12, canvasH - y);
+
+                Canvas.SetLeft(hoverHighlight, x);
+                Canvas.SetTop(hoverHighlight, y);
+                hoverHighlight.Width = w;
+                hoverHighlight.Height = h;
+                hoverHighlight.Visibility = Visibility.Visible;
+                SetHoveredAppLabel(FormatFriendlyAppName(hit.ProcessName, hit.Title));
+            }
+            else
+            {
+                hoverHighlight.Visibility = Visibility.Collapsed;
+                SetHoveredAppLabel(null);
+            }
+        };
+
+        hitOverlayCanvas.MouseLeave += (_, _) =>
+        {
+            hoverHighlight.Visibility = Visibility.Collapsed;
+            SetHoveredAppLabel(null);
+        };
+
+        hitOverlayCanvas.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            var hit = HitTestWindowAt(e.GetPosition(hitOverlayCanvas));
+            TriggerShift(hit?.Handle ?? IntPtr.Zero);
+        };
+
+        grid.Children.Add(hitOverlayCanvas);
+
+        // Clickable floating app chips along the bottom — clicking a chip shifts AND focuses that specific app
         var chipRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -423,23 +530,26 @@ public sealed class WorkspaceEdgePeekWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        int shown = 0;
-        var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var win in windows)
-        {
-            string appName = FormatFriendlyAppName(win.ProcessName, win.Title);
-            if (!seenApps.Add(appName))
-                continue;
+        var chipNormalBg = ThemePalette.Brush(ThemePalette.WithAlpha(theme.WindowBg, theme.IsLight ? (byte)230 : (byte)218));
+        var chipHoverBg = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, theme.IsLight ? (byte)45 : (byte)65));
+        var chipNormalBorder = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, 95));
+        var chipHoverBorder = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, 215));
 
+        int shown = 0;
+        foreach (var win in data.Windows)
+        {
             if (shown >= 5)
                 break;
 
+            var captured = win;
+            string appName = FormatFriendlyAppName(captured.ProcessName, captured.Title);
+
             var inner = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            if (win.Icon is not null)
+            if (captured.Icon is not null)
             {
                 inner.Children.Add(new Image
                 {
-                    Source = win.Icon,
+                    Source = captured.Icon,
                     Width = 13,
                     Height = 13,
                     Margin = new Thickness(0, 0, 5, 0),
@@ -457,28 +567,50 @@ public sealed class WorkspaceEdgePeekWindow : Window
                 VerticalAlignment = VerticalAlignment.Center
             });
 
-            chipRow.Children.Add(new Border
+            var chip = new Border
             {
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(7, 3, 8, 3),
                 Margin = new Thickness(0, 0, 6, 0),
-                Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.WindowBg, theme.IsLight ? (byte)228 : (byte)215)),
-                BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, 90)),
+                Background = chipNormalBg,
+                BorderBrush = chipNormalBorder,
                 BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                ToolTip = $"Switch to Workspace {data.Workspace} and focus {appName}",
                 Child = inner
-            });
+            };
+            chip.MouseEnter += (_, _) =>
+            {
+                chip.Background = chipHoverBg;
+                chip.BorderBrush = chipHoverBorder;
+                hoverHighlight.Visibility = Visibility.Collapsed;
+                SetHoveredAppLabel(appName);
+            };
+            chip.MouseLeave += (_, _) =>
+            {
+                chip.Background = chipNormalBg;
+                chip.BorderBrush = chipNormalBorder;
+                SetHoveredAppLabel(null);
+            };
+            chip.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                TriggerShift(captured.Handle);
+            };
+
+            chipRow.Children.Add(chip);
             shown++;
         }
 
-        int extra = windows.Count - shown;
+        int extra = data.Windows.Count - shown;
         if (extra > 0)
         {
             chipRow.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(7, 3, 7, 3),
-                Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.WindowBg, theme.IsLight ? (byte)228 : (byte)215)),
-                BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, 90)),
+                Background = chipNormalBg,
+                BorderBrush = chipNormalBorder,
                 BorderThickness = new Thickness(1),
                 Child = new TextBlock
                 {
@@ -533,7 +665,10 @@ public sealed class WorkspaceEdgePeekWindow : Window
         double workW = Math.Max(1, data.Monitor.WorkArea.Width);
         double workH = Math.Max(1, data.Monitor.WorkArea.Height);
 
-        // Render in back-to-front order (EnumWindows returns Z-order top-to-bottom, so reverse it)
+        var hoverFill = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, theme.IsLight ? (byte)38 : (byte)48));
+        var hoverBorder = ThemePalette.Brush(ThemePalette.WithAlpha(theme.Accent, 235));
+
+        // Render back-to-front so topmost Z-order window sits on top and intercepts clicks first
         for (int i = data.Windows.Count - 1; i >= 0; i--)
         {
             var win = data.Windows[i];
@@ -611,17 +746,45 @@ public sealed class WorkspaceEdgePeekWindow : Window
                 cardGrid.Children.Add(pinBadge);
             }
 
+            var normalFill = ThemePalette.Brush(win.IsPinned ? theme.PinnedBg : theme.WindowBoxBg);
+            var normalBorder = ThemePalette.Brush(win.IsPinned
+                ? ThemePalette.WithAlpha(theme.PinnedBorder, 200)
+                : ThemePalette.WithAlpha(theme.WindowBoxBorder, 165));
+
             var winCard = new Border
             {
                 Width = w,
                 Height = h,
                 CornerRadius = new CornerRadius(8),
-                Background = ThemePalette.Brush(win.IsPinned ? theme.PinnedBg : theme.WindowBoxBg),
-                BorderBrush = ThemePalette.Brush(win.IsPinned
-                    ? ThemePalette.WithAlpha(theme.PinnedBorder, 200)
-                    : ThemePalette.WithAlpha(theme.WindowBoxBorder, 165)),
+                Background = normalFill,
+                BorderBrush = normalBorder,
                 BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                ToolTip = $"Switch to Workspace {data.Workspace} and focus {appName}",
                 Child = cardGrid
+            };
+
+            IntPtr capturedHwnd = win.Handle;
+            string capturedName = appName;
+
+            winCard.MouseEnter += (_, _) =>
+            {
+                winCard.Background = hoverFill;
+                winCard.BorderBrush = hoverBorder;
+                winCard.BorderThickness = new Thickness(1.5);
+                SetHoveredAppLabel(capturedName);
+            };
+            winCard.MouseLeave += (_, _) =>
+            {
+                winCard.Background = normalFill;
+                winCard.BorderBrush = normalBorder;
+                winCard.BorderThickness = new Thickness(1);
+                SetHoveredAppLabel(null);
+            };
+            winCard.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                TriggerShift(capturedHwnd);
             };
 
             Canvas.SetLeft(winCard, x);
@@ -640,6 +803,7 @@ public sealed class WorkspaceEdgePeekWindow : Window
                 Margin = new Thickness(0, 0, 0, 8),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(9, 3.5, 9, 3.5),
+                IsHitTestVisible = false,
                 Background = ThemePalette.Brush(ThemePalette.WithAlpha(theme.WindowBg, 225)),
                 BorderBrush = ThemePalette.Brush(ThemePalette.WithAlpha(theme.SurfaceBorder, 95)),
                 BorderThickness = new Thickness(1),
@@ -714,7 +878,6 @@ public sealed class WorkspaceEdgePeekWindow : Window
                 ? monitor.WorkArea.Left + marginX
                 : monitor.WorkArea.Right - w - marginX;
 
-            // Anchor vertically around the cursor while clamping strictly inside the monitor WorkArea
             int desiredY = cursorScreenY > 0
                 ? cursorScreenY - (h / 2)
                 : monitor.WorkArea.Top + (monitor.WorkArea.Height - h) / 2;

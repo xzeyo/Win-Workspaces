@@ -967,7 +967,35 @@ public sealed class WorkspaceEngine
             windows.Add(new WindowSnapshot(hwnd, title, rect, icon, pinned, proc));
         }
 
+        if (windows.Count > 1)
+        {
+            var zRank = BuildWindowZOrderRanks();
+            _lastFocusedPerWorkspace.TryGetValue((monState.Handle, workspace), out var lastFocused);
+
+            windows.Sort((a, b) =>
+            {
+                if (a.Handle == lastFocused && b.Handle != lastFocused) return -1;
+                if (b.Handle == lastFocused && a.Handle != lastFocused) return 1;
+                int ra = zRank.GetValueOrDefault(a.Handle, int.MaxValue);
+                int rb = zRank.GetValueOrDefault(b.Handle, int.MaxValue);
+                return ra.CompareTo(rb);
+            });
+        }
+
         return new SingleWorkspacePreviewData(monState, workspace, workspace == activeWs, windows);
+    }
+
+    private static Dictionary<IntPtr, int> BuildWindowZOrderRanks()
+    {
+        var ranks = new Dictionary<IntPtr, int>();
+        IntPtr cur = NativeMethods.GetTopWindow(IntPtr.Zero);
+        int idx = 0;
+        while (cur != IntPtr.Zero && idx < 4096)
+        {
+            ranks[cur] = idx++;
+            cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDNEXT);
+        }
+        return ranks;
     }
 
     public WorkspaceOverviewData? GetOverviewForMonitor(IntPtr monitorHandle)

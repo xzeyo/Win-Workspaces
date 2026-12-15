@@ -144,6 +144,8 @@ public sealed class SettingsWindow : Window
     private Border? _osdMonitorFrame;
     private Border? _toastMonitorFrame;
     private Border? _monitorsTopologyCanvasBorder;
+    private UniformGrid? _themeSwatchGrid;
+    private UniformGrid? _animCardsGrid;
 
     // Controls
     private readonly ToggleButton _wrapAroundToggle;
@@ -331,8 +333,8 @@ public sealed class SettingsWindow : Window
         Title = "Workspaces — Settings";
         Width = 920;
         Height = 650;
-        MinWidth = 780;
-        MinHeight = 540;
+        MinWidth = 600;
+        MinHeight = 460;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Segoe UI Variable, Segoe UI");
 
@@ -358,7 +360,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.AnimationDurationMs,
             TickFrequency = 20,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _animDurationBadgeText = new TextBlock
         {
@@ -386,7 +388,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.PanelOpacity,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _panelOpacityBadgeText = new TextBlock
         {
@@ -420,7 +422,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.WindowOpacity,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _windowOpacityBadgeText = new TextBlock
         {
@@ -504,7 +506,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.Scratchpad.ToastDurationMs,
             TickFrequency = 100,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _scratchpadToastDurationBadgeText = new TextBlock
         {
@@ -531,7 +533,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.Scratchpad.ToastOpacity,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _scratchpadToastOpacityBadgeText = new TextBlock
         {
@@ -568,7 +570,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.EdgePeek.HoverDelayMs,
             TickFrequency = 50,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _edgePeekDelayBadgeText = new TextBlock
         {
@@ -596,7 +598,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.EdgePeek.PeekWidthPercent,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _edgePeekWidthBadgeText = new TextBlock
         {
@@ -624,7 +626,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.EdgePeek.EdgeTriggerPx,
             TickFrequency = 1,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _edgePeekTriggerBadgeText = new TextBlock
         {
@@ -679,7 +681,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.Scratchpad.WindowOpacity,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _scratchpadWindowOpacityBadgeText = new TextBlock
         {
@@ -708,7 +710,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.Scratchpad.ActiveMonitorDimOpacity,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _scratchpadActiveDimBadgeText = new TextBlock
         {
@@ -737,7 +739,7 @@ public sealed class SettingsWindow : Window
             Value = cfg.Scratchpad.OtherMonitorsDimOpacity,
             TickFrequency = 5,
             IsSnapToTickEnabled = true,
-            Width = 220
+            Width = 195
         };
         _scratchpadOthersDimBadgeText = new TextBlock
         {
@@ -877,7 +879,8 @@ public sealed class SettingsWindow : Window
         {
             Text = $"Workspaces v{UpdateManager.CurrentVersionString}",
             FontSize = 16,
-            FontWeight = FontWeights.SemiBold
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
         };
         _updateDetailText = new TextBlock
         {
@@ -994,12 +997,12 @@ public sealed class SettingsWindow : Window
             Child = _modeBadgeText
         };
 
-        _pageTitle = new TextBlock { FontSize = 23, FontWeight = FontWeights.SemiBold };
-        _pageSubtitle = new TextBlock { FontSize = 12.5, Margin = new Thickness(0, 3, 0, 16) };
+        _pageTitle = new TextBlock { FontSize = 23, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        _pageSubtitle = new TextBlock { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 16) };
         _pagePresenter = new ContentPresenter
         {
             MaxWidth = 680, // Win11-settings reading width, centered in the host
-            HorizontalAlignment = HorizontalAlignment.Center
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
         _statusText = new TextBlock
@@ -1022,6 +1025,9 @@ public sealed class SettingsWindow : Window
         if (preloadedUpdate is not null)
             ApplyUpdateInfoToUi(preloadedUpdate);
         ApplyThemeInPlace();
+        UpdateResponsiveLayout();
+
+        SizeChanged += (_, _) => UpdateResponsiveLayout();
 
         StateChanged += (_, _) =>
         {
@@ -1257,17 +1263,13 @@ public sealed class SettingsWindow : Window
         rightStack.Children.Add(scroller);
         _contentHostBorder.Child = rightStack;
 
-        // Footer bar
-        var footerGrid = new Grid();
-        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // Footer bar (stacks status above buttons when window is narrow)
+        var footerPanel = new ResponsiveSettingPanel(minTextWidth: 150, horizontalGap: 12, verticalGap: 8);
+        footerPanel.Children.Add(_statusText);
 
-        Grid.SetColumn(_statusText, 0);
-        footerGrid.Children.Add(_statusText);
-
-        var btns = new StackPanel { Orientation = Orientation.Horizontal };
+        var btns = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var openConfigBtn = CreateRoundedButton("config.json", VectorIcons.FileCode);
-        openConfigBtn.Margin = new Thickness(10, 0, 8, 0);
+        openConfigBtn.Margin = new Thickness(0, 2, 8, 2);
         openConfigBtn.Click += (_, _) =>
         {
             Process.Start(new ProcessStartInfo { FileName = _configManager.ConfigPath, UseShellExecute = true });
@@ -1275,16 +1277,17 @@ public sealed class SettingsWindow : Window
         _secondaryButtons.Add(openConfigBtn);
 
         var resetBtn = CreateRoundedButton("Reset Defaults", VectorIcons.RotateCcw);
-        resetBtn.Margin = new Thickness(0, 0, 8, 0);
+        resetBtn.Margin = new Thickness(0, 2, 8, 2);
         resetBtn.Click += (_, _) => ResetDefaults();
         _secondaryButtons.Add(resetBtn);
+
+        _saveButton.Margin = new Thickness(0, 2, 0, 2);
 
         btns.Children.Add(openConfigBtn);
         btns.Children.Add(resetBtn);
         btns.Children.Add(_saveButton);
-        Grid.SetColumn(btns, 1);
-        footerGrid.Children.Add(btns);
-        _footerBar.Child = footerGrid;
+        footerPanel.Children.Add(btns);
+        _footerBar.Child = footerPanel;
 
         // Assemble root shell
         _rootShell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -1404,7 +1407,8 @@ public sealed class SettingsWindow : Window
             "Controls how much theme color tints the frosted blur across Settings, Overview, and Hover Previews (0% = pure blur).",
             windowTintStack));
 
-        var swatchGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 8, 0, 2) }; // 16 themes = clean 4×4
+        var swatchGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 8, 0, 2) };
+        _themeSwatchGrid = swatchGrid;
         foreach (var themeEnum in Enum.GetValues<AppTheme>())
         {
             var t = themeEnum;
@@ -1526,7 +1530,7 @@ public sealed class SettingsWindow : Window
 
         var themeBlock = new StackPanel();
         var themeTitle = new TextBlock { Text = "Color Theme", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
-        var themeDesc = new TextBlock { Text = "Click any theme card for an instant live preview across Settings, OSD, Bar, and Overview.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 6) };
+        var themeDesc = new TextBlock { Text = "Click any theme card for an instant live preview across Settings, OSD, Bar, and Overview.", FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6) };
         _primaryLabels.Add(themeTitle);
         _secondaryLabels.Add(themeDesc);
         themeBlock.Children.Add(themeTitle);
@@ -1549,22 +1553,14 @@ public sealed class SettingsWindow : Window
         _settingCards.Add(themeCard);
         appearance.Children.Add(themeCard);
 
-        var surfacesCard = new Border
-        {
-            CornerRadius = new CornerRadius(UiTokens.RadiusCard),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(18, 14, 18, 14),
-            Margin = new Thickness(0, 0, 0, 10),
-            Child = BuildSurfacesPanel()
-        };
-        _settingCards.Add(surfacesCard);
-        appearance.Children.Add(surfacesCard);
+        appearance.Children.Add(BuildSurfacesCard());
 
         _pages["Appearance"] = appearance;
 
         // === 3. ANIMATIONS ===
         var animations = new StackPanel();
         var animGrid = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 4, -4, 6) };
+        _animCardsGrid = animGrid;
         foreach (var meta in AnimCards)
         {
             var style = meta.Style;
@@ -1597,7 +1593,7 @@ public sealed class SettingsWindow : Window
 
         var animHeaderBlock = new StackPanel();
         var animTitle = new TextBlock { Text = "Transition Style", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
-        var animDesc = new TextBlock { Text = "Choose how outgoing workspaces animate away when switching.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 8) };
+        var animDesc = new TextBlock { Text = "Choose how outgoing workspaces animate away when switching.", FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8) };
         _primaryLabels.Add(animTitle);
         _secondaryLabels.Add(animDesc);
         animHeaderBlock.Children.Add(animTitle);
@@ -1620,18 +1616,18 @@ public sealed class SettingsWindow : Window
         sliderRow.Children.Add(_animDurationBadge);
         animations.Children.Add(CreateSettingCard("Animation Speed", "Slide to fine-tune transition duration (60 ms to 600 ms).", sliderRow));
 
-        var presetsRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var presetsRow = new WrapPanel { MaxWidth = 340 };
         foreach (var (label, ms) in new[] { ("Snappy · 100ms", 100), ("Balanced · 180ms", 180), ("Smooth · 280ms", 280), ("Cinematic · 420ms", 420) })
         {
             int targetMs = ms;
-            var presetLabel = new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeights.Medium };
+            var presetLabel = new TextBlock { Text = label, FontSize = 11, FontWeight = FontWeights.Medium };
             _secondaryLabels.Add(presetLabel);
             var pill = new Border
             {
                 CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 5, 10, 5),
-                Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 0, 6, 5),
                 Cursor = Cursors.Hand,
                 Child = presetLabel
             };
@@ -1817,8 +1813,9 @@ public sealed class SettingsWindow : Window
         var toastDurStack = new StackPanel { Orientation = Orientation.Vertical };
         toastDurStack.Children.Add(toastDurRow);
         toastDurStack.Children.Add(CreateSurfacePresetRow(
-            new[] { ("Quick · 1.2s", 1200), ("Balanced · 1.8s", 1800), ("Long · 3.0s", 3000) },
-            v => _scratchpadToastDurationSlider.Value = v));
+            new[] { ("Quick", 1200), ("Balanced", 1800), ("Long", 3000) },
+            v => _scratchpadToastDurationSlider.Value = v,
+            formatValue: v => $"{v / 1000.0:0.0}s"));
         scratchpadPage.Children.Add(CreateSettingCard(
             "Mini Toast Duration",
             "How long the mini toast stays visible before fading out.",
@@ -1857,14 +1854,14 @@ public sealed class SettingsWindow : Window
         var edgePeekPage = new StackPanel();
         edgePeekPage.Children.Add(CreateSettingCard(
             "Enable Mouse Edge Peek",
-            "Hold your cursor at the left or right edge of a monitor to peek at the adjacent workspace, then click the preview to shift directly to it.",
+            "Hold your cursor at the left or right edge of a monitor to peek at the adjacent workspace. Click an app to shift and focus it.",
             _edgePeekEnabledToggle));
 
         edgePeekPage.Children.Add(CreateSettingCard(
             "Preview Style",
-            "State Preview shows a live-captured screenshot of the apps peeking over; Privacy shows a large near-actual-scale layout blueprint with app icons and app names only.",
+            "State Preview shows a live-captured screenshot of the apps peeking over; Privacy shows a large layout blueprint with app icons and names only.",
             CreateSegmentedControl(
-                [(EdgePeekPreviewMode.StatePreview, "State Preview (Screenshot)"), (EdgePeekPreviewMode.Privacy, "Privacy (App Layout)")],
+                [(EdgePeekPreviewMode.StatePreview, "State Preview"), (EdgePeekPreviewMode.Privacy, "Privacy Layout")],
                 _edgePeekModePills,
                 v => { _selectedEdgePeekMode = v; UpdateAllSelectorsVisuals(); })));
 
@@ -1874,8 +1871,9 @@ public sealed class SettingsWindow : Window
         var epDelayStack = new StackPanel { Orientation = Orientation.Vertical };
         epDelayStack.Children.Add(epDelayRow);
         epDelayStack.Children.Add(CreateSurfacePresetRow(
-            new[] { ("Snappy · 200ms", 200), ("Balanced · 350ms", 350), ("Deliberate · 600ms", 600), ("Slow · 900ms", 900) },
-            v => _edgePeekDelaySlider.Value = v));
+            new[] { ("Snappy", 200), ("Balanced", 350), ("Slow", 600), ("Long", 900) },
+            v => _edgePeekDelaySlider.Value = v,
+            unit: "ms"));
         edgePeekPage.Children.Add(CreateSettingCard(
             "Edge Hover Delay",
             "How long the mouse must rest on the left or right monitor edge before the peek preview appears.",
@@ -1887,8 +1885,9 @@ public sealed class SettingsWindow : Window
         var epWidthStack = new StackPanel { Orientation = Orientation.Vertical };
         epWidthStack.Children.Add(epWidthRow);
         epWidthStack.Children.Add(CreateSurfacePresetRow(
-            new[] { ("Compact · 30%", 30), ("Balanced · 40%", 40), ("Large · 50%", 50), ("Wide · 60%", 60) },
-            v => _edgePeekWidthSlider.Value = v));
+            new[] { ("Compact", 30), ("Balanced", 40), ("Large", 50), ("Wide", 60) },
+            v => _edgePeekWidthSlider.Value = v,
+            unit: "%"));
         edgePeekPage.Children.Add(CreateSettingCard(
             "Peek Preview Scale",
             "Size of the peeking workspace relative to your monitor (larger values bring apps closer to actual scale).",
@@ -1900,8 +1899,9 @@ public sealed class SettingsWindow : Window
         var epTriggerStack = new StackPanel { Orientation = Orientation.Vertical };
         epTriggerStack.Children.Add(epTriggerRow);
         epTriggerStack.Children.Add(CreateSurfacePresetRow(
-            new[] { ("Exact · 2px", 2), ("Normal · 4px", 4), ("Generous · 8px", 8) },
-            v => _edgePeekTriggerSlider.Value = v));
+            new[] { ("Exact", 2), ("Normal", 4), ("Generous", 8) },
+            v => _edgePeekTriggerSlider.Value = v,
+            unit: "px"));
         edgePeekPage.Children.Add(CreateSettingCard(
             "Edge Hot-Zone Thickness",
             "Pixel width of the left and right edge detection strip (top and bottom corners are excluded automatically).",
@@ -1992,11 +1992,14 @@ public sealed class SettingsWindow : Window
         // === 8. UPDATES ===
         var updates = new StackPanel();
 
-        var heroHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var heroHeader = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         heroHeader.Children.Add(_updateHeadlineText);
         heroHeader.Children.Add(_installKindBadge);
 
-        var heroButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
+        _checkUpdateBtn.Margin = new Thickness(0, 0, 8, 6);
+        _installUpdateBtn.Margin = new Thickness(0, 0, 8, 6);
+        _openReleaseBtn.Margin = new Thickness(0, 0, 0, 6);
+        var heroButtons = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
         heroButtons.Children.Add(_checkUpdateBtn);
         heroButtons.Children.Add(_installUpdateBtn);
         heroButtons.Children.Add(_openReleaseBtn);
@@ -2259,7 +2262,7 @@ public sealed class SettingsWindow : Window
         };
 
         var title = new TextBlock { Text = "Detected Display Layout", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
-        var desc = new TextBlock { Text = "Click any display below to enable or disable workspaces on it.", FontSize = 11.5, Margin = new Thickness(0, 2, 0, 2) };
+        var desc = new TextBlock { Text = "Click any display below to enable or disable workspaces on it.", FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) };
         _primaryLabels.Add(title);
         _secondaryLabels.Add(desc);
 
@@ -2556,6 +2559,8 @@ public sealed class SettingsWindow : Window
                 Text = captured,
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             _scratchpadSuppressedTexts.Add(nameTxt);
@@ -2638,15 +2643,21 @@ public sealed class SettingsWindow : Window
         inputRow.Children.Add(_addWorkspaceRuleBtn);
         inputRow.Children.Add(_cancelEditRuleBtn);
 
-        var switchRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 4) };
+        var switchRow = new Grid { Margin = new Thickness(0, 2, 0, 4) };
+        switchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        switchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _ruleSwitchToggle.VerticalAlignment = VerticalAlignment.Center;
         _ruleSwitchLabel = new TextBlock
         {
             Text = "Switch to workspace when pinned app opens (off = send silently in background)",
             FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(10, 0, 0, 0)
         };
         _secondaryLabels.Add(_ruleSwitchLabel);
+        Grid.SetColumn(_ruleSwitchToggle, 0);
+        Grid.SetColumn(_ruleSwitchLabel, 1);
         switchRow.Children.Add(_ruleSwitchToggle);
         switchRow.Children.Add(_ruleSwitchLabel);
 
@@ -2887,10 +2898,11 @@ public sealed class SettingsWindow : Window
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var leftPanel = new StackPanel
+            var leftPanel = new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0),
                 Cursor = Cursors.Hand,
                 ToolTip = "Double-click to edit rule"
             };
@@ -3281,70 +3293,39 @@ public sealed class SettingsWindow : Window
 
     private static string ToHex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
 
-    private UIElement BuildSurfacesPanel()
+    private Border BuildSurfacesCard()
     {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var panelLbl = new TextBlock
-        {
-            Text = "OSD & Bar Opacity",
-            FontSize = 12.5,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 20, 0)
-        };
-        _secondaryLabels.Add(panelLbl);
-
         var panelRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         panelRow.Children.Add(_panelOpacitySlider);
         panelRow.Children.Add(_panelOpacityBadge);
 
-        var panelPresets = CreateSurfacePresetRow(
+        var panelStack = new StackPanel { Orientation = Orientation.Vertical };
+        panelStack.Children.Add(panelRow);
+        panelStack.Children.Add(CreateSurfacePresetRow(
             new[] { ("Subtle", 45), ("Balanced", 70), ("Bold", 90), ("Solid", 100) },
-            v => _panelOpacitySlider.Value = v);
+            v => _panelOpacitySlider.Value = v));
 
-        Grid.SetRow(panelLbl, 0);
-        Grid.SetColumn(panelLbl, 0);
-        Grid.SetRow(panelRow, 0);
-        Grid.SetColumn(panelRow, 1);
-        Grid.SetRow(panelPresets, 1);
-        Grid.SetColumn(panelPresets, 1);
-
-        grid.Children.Add(panelLbl);
-        grid.Children.Add(panelRow);
-        grid.Children.Add(panelPresets);
-
-        var head = new StackPanel();
-        var title = new TextBlock { Text = "Overlay Surfaces", FontSize = 13.5, FontWeight = FontWeights.SemiBold };
-        var desc = new TextBlock
-        {
-            Text = "How see-through the switch indicator (OSD) and floating workspace bar are — lower shows more of your desktop. The bar previews live; OSD picks it up on next show.",
-            FontSize = 11.5,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 2, 0, 10)
-        };
-        _primaryLabels.Add(title);
-        _secondaryLabels.Add(desc);
-        head.Children.Add(title);
-        head.Children.Add(desc);
-        head.Children.Add(grid);
-        return head;
+        return CreateSettingCard(
+            "OSD & Bar Opacity",
+            "How see-through the switch indicator (OSD) and floating workspace bar are — lower shows more of your desktop. The bar previews live; OSD picks it up on next show.",
+            panelStack);
     }
 
-    private UIElement CreateSurfacePresetRow((string Label, int Value)[] presets, Action<int> apply)
+    private UIElement CreateSurfacePresetRow(
+        (string Label, int Value)[] presets,
+        Action<int> apply,
+        string unit = "%",
+        Func<int, string>? formatValue = null)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 2) };
+        var row = new WrapPanel { MaxWidth = 300, Margin = new Thickness(0, 6, 0, 0) };
         foreach (var (label, value) in presets)
         {
             int target = value;
+            string formatted = formatValue is not null ? formatValue(value) : $"{value}{unit}";
             var txt = new TextBlock
             {
-                Text = $"{label} · {value}%",
-                FontSize = 11.5,
+                Text = $"{label} · {formatted}",
+                FontSize = 11,
                 FontWeight = FontWeights.Medium
             };
             _secondaryLabels.Add(txt);
@@ -3352,8 +3333,8 @@ public sealed class SettingsWindow : Window
             {
                 CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 4.5, 10, 4.5),
-                Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(8, 3.5, 8, 3.5),
+                Margin = new Thickness(0, 0, 6, 5),
                 Cursor = Cursors.Hand,
                 Child = txt
             };
@@ -3473,7 +3454,7 @@ public sealed class SettingsWindow : Window
         Action<T> onSelect,
         Thickness? pillPadding = null) where T : notnull
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal };
         var pad = pillPadding ?? new Thickness(12, 5.5, 12, 5.5);
 
         foreach (var (val, label) in options)
@@ -3490,7 +3471,7 @@ public sealed class SettingsWindow : Window
             {
                 CornerRadius = new CornerRadius(UiTokens.RadiusControl),
                 Padding = pad,
-                Margin = new Thickness(1.5, 0, 1.5, 0),
+                Margin = new Thickness(1.5),
                 Cursor = Cursors.Hand,
                 Child = txt
             };
@@ -3861,23 +3842,49 @@ public sealed class SettingsWindow : Window
         UpdateAllSelectorsVisuals();
     }
 
+    private void UpdateResponsiveLayout()
+    {
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        bool compact = w < 740;
+        bool medium = w < 860;
+
+        _sidebarBorder.Width = compact ? 168 : 210;
+        _sidebarBorder.Padding = compact ? new Thickness(8, 10, 8, 10) : new Thickness(10, 14, 10, 12);
+        _contentHostBorder.Padding = compact
+            ? new Thickness(14, 14, 14, 10)
+            : (medium ? new Thickness(20, 16, 20, 10) : new Thickness(28, 20, 28, 12));
+        _footerBar.Padding = compact ? new Thickness(14, 9, 14, 10) : new Thickness(20, 11, 20, 12);
+
+        double contentW = Math.Min(680, Math.Max(260,
+            w - _sidebarBorder.Width - _contentHostBorder.Padding.Left - _contentHostBorder.Padding.Right - 28));
+
+        if (_themeSwatchGrid is not null)
+        {
+            int cols = contentW >= 510 ? 4 : (contentW >= 360 ? 3 : 2);
+            if (_themeSwatchGrid.Columns != cols)
+                _themeSwatchGrid.Columns = cols;
+        }
+
+        if (_animCardsGrid is not null)
+        {
+            int cols = contentW >= 460 ? 3 : (contentW >= 290 ? 2 : 1);
+            if (_animCardsGrid.Columns != cols)
+                _animCardsGrid.Columns = cols;
+        }
+    }
+
     private Border CreateSettingCard(string title, string description, UIElement control)
     {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var panel = new ResponsiveSettingPanel(minTextWidth: 200, horizontalGap: 18, verticalGap: 10);
 
-        var textStack = new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 20, 0)
-        };
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
 
         var titleTxt = new TextBlock
         {
             Text = title,
             FontSize = 13.5,
-            FontWeight = FontWeights.Medium
+            FontWeight = FontWeights.Medium,
+            TextWrapping = TextWrapping.Wrap
         };
         var descTxt = new TextBlock
         {
@@ -3892,13 +3899,8 @@ public sealed class SettingsWindow : Window
         textStack.Children.Add(titleTxt);
         textStack.Children.Add(descTxt);
 
-        if (control is FrameworkElement fe)
-            fe.VerticalAlignment = VerticalAlignment.Center;
-
-        Grid.SetColumn(textStack, 0);
-        Grid.SetColumn(control, 1);
-        grid.Children.Add(textStack);
-        grid.Children.Add(control);
+        panel.Children.Add(textStack);
+        panel.Children.Add(control);
 
         var card = new Border
         {
@@ -3906,10 +3908,97 @@ public sealed class SettingsWindow : Window
             BorderThickness = new Thickness(1),
             Padding = new Thickness(18, 14, 18, 14),
             Margin = new Thickness(0, 0, 0, 10),
-            Child = grid
+            Child = panel
         };
         _settingCards.Add(card);
         return card;
+    }
+
+    /// <summary>
+    /// Responsive 2-child panel: arranges [Text, Control] side-by-side when enough horizontal
+    /// room exists, and stacks Control neatly below Text whenever resized narrower so nothing
+    /// clips off-screen or crushes text into unreadable narrow columns.
+    /// </summary>
+    private sealed class ResponsiveSettingPanel(
+        double minTextWidth = 200,
+        double horizontalGap = 18,
+        double verticalGap = 10) : Panel
+    {
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            if (InternalChildren.Count == 0)
+                return default;
+
+            if (InternalChildren.Count == 1)
+            {
+                InternalChildren[0].Measure(availableSize);
+                return InternalChildren[0].DesiredSize;
+            }
+
+            var text = InternalChildren[0];
+            var ctrl = InternalChildren[1];
+
+            bool infiniteW = double.IsInfinity(availableSize.Width);
+            double availW = infiniteW ? 640.0 : availableSize.Width;
+
+            ctrl.Measure(new Size(availW, double.PositiveInfinity));
+            double ctrlW = ctrl.DesiredSize.Width;
+            bool stack = !infiniteW && (availW - ctrlW - horizontalGap) < minTextWidth;
+
+            if (!stack)
+            {
+                double textAvailW = Math.Max(0, availW - ctrlW - horizontalGap);
+                text.Measure(new Size(textAvailW, double.PositiveInfinity));
+                double w = infiniteW ? text.DesiredSize.Width + horizontalGap + ctrlW : availW;
+                double h = Math.Max(text.DesiredSize.Height, ctrl.DesiredSize.Height);
+                return new Size(w, h);
+            }
+
+            text.Measure(new Size(availW, double.PositiveInfinity));
+            double stackedH = text.DesiredSize.Height + verticalGap + ctrl.DesiredSize.Height;
+            return new Size(availW, stackedH);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            if (InternalChildren.Count == 0)
+                return finalSize;
+
+            if (InternalChildren.Count == 1)
+            {
+                InternalChildren[0].Arrange(new Rect(finalSize));
+                return finalSize;
+            }
+
+            var text = InternalChildren[0];
+            var ctrl = InternalChildren[1];
+
+            double w = finalSize.Width;
+            double ctrlW = Math.Min(ctrl.DesiredSize.Width, w);
+            bool stack = (w - ctrlW - horizontalGap) < minTextWidth;
+
+            if (!stack)
+            {
+                double textW = Math.Max(0, w - ctrlW - horizontalGap);
+                double textH = text.DesiredSize.Height;
+                double ctrlH = ctrl.DesiredSize.Height;
+                double textY = Math.Max(0, (finalSize.Height - textH) / 2.0);
+                double ctrlY = Math.Max(0, (finalSize.Height - ctrlH) / 2.0);
+
+                text.Arrange(new Rect(0, textY, textW, textH));
+                ctrl.Arrange(new Rect(Math.Max(0, w - ctrlW), ctrlY, ctrlW, ctrlH));
+            }
+            else
+            {
+                double textH = text.DesiredSize.Height;
+                double ctrlH = ctrl.DesiredSize.Height;
+
+                text.Arrange(new Rect(0, 0, w, textH));
+                ctrl.Arrange(new Rect(0, textH + verticalGap, ctrlW, ctrlH));
+            }
+
+            return finalSize;
+        }
     }
 
     private ToggleButton CreateToggleSwitch(bool isChecked)
